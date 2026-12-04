@@ -2,16 +2,31 @@
 
 from __future__ import annotations
 
+import base64
+import re
 import xml.etree.ElementTree as ET
-from xml.sax.saxutils import escape, quoteattr
+from xml.sax.saxutils import quoteattr
 
 import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
 from ..errors import XMLInputError
-from .codepages import PREFERRED_PREFIXES, normalize_namespace
+from .codepages import INSPECTOR_NS, PREFERRED_PREFIXES, normalize_namespace
 
 MAX_XML_INPUT = 64 * 1024 * 1024
+
+#: Marks element text that was base64-encoded by :func:`to_xml` because it contains
+#: characters XML 1.0 cannot represent (e.g. U+000B from a mail body). The encoder
+#: turns it back into an inline string.
+STRING_ATTR = f"{{{INSPECTOR_NS}}}string"
+
+_XML_ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def _escape(text: str) -> str:
+    # CR must be a character reference, otherwise XML parsers normalise CRLF to LF
+    # and a decode -> edit -> encode round trip would change mail bodies.
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\r", "&#13;")
 
 
 def parse_xml(data: str | bytes) -> ET.Element:
@@ -59,7 +74,10 @@ def to_xml(root: ET.Element, *, pretty: bool = True, declaration: bool = True) -
         ns, _ = _split(elem.tag)
         if ns and ns not in used:
             used.append(ns)
-        for attr in elem.attrib:
+        attr_names = list(elem.attrib)
+        if not len(elem) and elem.text and _XML_ILLEGAL.search(elem.text):
+            attr_names.append(STRING_ATTR)
+        for attr in attr_names:
             ans, _ = _split(attr)
             if ans and ans not in used:
                 used.append(ans)
@@ -90,37 +108,43 @@ def to_xml(root: ET.Element, *, pretty: bool = True, declaration: bool = True) -
     if declaration:
         out.append('<?xml version="1.0" encoding="utf-8"?>\n')
 
-    def write(elem: ET.Element, depth: int) -> None:
+    def write(elem: ET.Element, depth: int, pretty: bool) -> None:
         if not isinstance(elem.tag, str):
             return
         indent = "  " * depth if pretty else ""
         attrs = ""
+        text = elem.text or ""
+        children = [c for c in elem if isinstance(c.tag, str)]
+        attrib = dict(elem.attrib)
+        if not children and _XML_ILLEGAL.search(text):
+            attrib[STRING_ATTR] = "base64"
+            text = base64.b64encode(text.encode("utf-8", "surrogatepass")).decode("ascii")
         if depth == 0:
             for ns in used:
                 p = prefixes[ns]
                 attrs += f" xmlns={quoteattr(ns)}" if not p else f" xmlns:{p}={quoteattr(ns)}"
-        for k, v in elem.attrib.items():
-            attrs += f" {qname(k)}={quoteattr(v)}"
-        children = [c for c in elem if isinstance(c.tag, str)]
-        text = elem.text or ""
+        for k, v in attrib.items():
+            attrs += f" {qname(k)}={quoteattr(v, {chr(13): '&#13;'})}"
         name = qname(elem.tag)
         if not children:
             if text:
-                out.append(f"{indent}<{name}{attrs}>{escape(text)}</{name}>")
+                out.append(f"{indent}<{name}{attrs}>{_escape(text)}</{name}>")
             else:
                 out.append(f"{indent}<{name}{attrs}/>")
-        else:
-            out.append(f"{indent}<{name}{attrs}>")
-            if text.strip():
-                out.append(("\n" if pretty else "") + ("  " * (depth + 1) if pretty else "") + escape(text))
-            for child in children:
-                if pretty:
-                    out.append("\n")
-                write(child, depth + 1)
-                if child.tail and child.tail.strip():
-                    out.append(escape(child.tail))
-            out.append(("\n" + indent if pretty else "") + f"</{name}>")
+            return
+        mixed = bool(text.strip()) or any(c.tail and c.tail.strip() for c in children)
+        nl = "\n" if pretty and not mixed else ""
+        out.append(f"{indent}<{name}{attrs}>")
+        if mixed:
+            # Mixed content: indentation would become part of the text, so write verbatim.
+            out.append(_escape(text))
+        for child in children:
+            out.append(nl)
+            write(child, depth + 1, pretty and not mixed)
+            if mixed and child.tail:
+                out.append(_escape(child.tail))
+        out.append(f"{nl}{indent if nl else ''}</{name}>")
 
-    write(root, 0)
+    write(root, 0, pretty)
     out.append("\n" if pretty else "")
     return "".join(out)

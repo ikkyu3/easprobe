@@ -16,10 +16,9 @@ UNKNOWN_NS = "urn:eas-inspector:unknown"
 # several spec examples write namespaces with a trailing colon ("AirSync:").
 _NAMESPACE_ALIASES = {"gal": "GAL"}
 
-# Tag spellings used by other spec documents for the same token.
 # [MS-ASWBXML] prints "Att0id" (digit zero) for Email 0x09; [MS-ASEMAIL] names it AttOid.
-# [MS-ASPROV] writes "AllowWifi" while [MS-ASWBXML] writes "AllowWiFi".
-_TAG_ALIASES = {("Email", "AttOid"): "Att0id"}
+# [MS-ASPROV] writes both "AllowWiFi" and "AllowWifi" for Provision 0x21.
+_TAG_ALIASES = {("Email", "AttOid"): "Att0id", ("Provision", "AllowWifi"): "AllowWiFi"}
 
 
 @dataclass(frozen=True)
@@ -33,6 +32,10 @@ class Tag:
     @property
     def clark(self) -> str:
         return f"{{{self.namespace}}}{self.name}"
+
+    def supported_in(self, version: str) -> bool:
+        """Whether [MS-ASWBXML] lists this tag for protocol *version*."""
+        return self.versions == "All" or version in (v.strip() for v in self.versions.split(","))
 
 
 @dataclass
@@ -83,17 +86,10 @@ def page_for_namespace(namespace: str) -> CodePage | None:
 
 
 def lookup_tag(namespace: str, name: str) -> Tag | None:
-    """Find the tag for ``namespace``/``name``; exact match first, then case-insensitive."""
     page = page_for_namespace(namespace)
     if page is None:
         return None
-    alias = _TAG_ALIASES.get((page.namespace, name))
-    if alias:
-        name = alias
-    tag = page.by_name.get(name)
-    if tag is None:
-        tag = page.by_lower_name.get(name.lower())
-    return tag
+    return page.by_name.get(_TAG_ALIASES.get((page.namespace, name), name))
 
 
 def lookup_token(page: int, token: int) -> Tag | None:

@@ -8,8 +8,9 @@ import xml.etree.ElementTree as ET
 
 from ..errors import WBXMLEncodeError
 from . import constants as C
-from .codepages import INSPECTOR_NS, UNKNOWN_NS, lookup_tag, normalize_namespace, page_for_namespace
+from .codepages import INSPECTOR_NS, UNKNOWN_NS, lookup_tag, page_for_namespace
 from .decoder import OPAQUE_ATTR
+from .xmlio import STRING_ATTR
 
 #: Elements that MUST be sent as opaque data. [MS-ASCMD] 2.2.3.109:
 #: "The Mime element content is transferred as an opaque BLOB within the WBXML tags".
@@ -75,16 +76,19 @@ class _Encoder:
                 f"Namespace {ns!r} of <{local}> at {path} is not an ActiveSync code page",
                 hint="Valid namespaces: AirSync, FolderHierarchy, Provision, Settings, ... (see 'eas-inspector codepages').",
             )
+        page = page_for_namespace(ns)
+        assert page is not None
         tag = lookup_tag(ns, local)
         if tag is None:
-            raise WBXMLEncodeError(
-                f"Unknown tag <{local}> in namespace {normalize_namespace(ns)} at {path}",
-                hint="Check the spelling against [MS-ASWBXML] or run 'eas-inspector codepages --namespace NS'.",
-            )
+            hint = "Check the spelling against [MS-ASWBXML] or run 'eas-inspector codepages --namespace NS'."
+            near = page.by_lower_name.get(local.lower())
+            if near is not None:
+                hint = f"Tag names are case-sensitive: did you mean <{near.name}>?"
+            raise WBXMLEncodeError(f"Unknown tag <{local}> in namespace {page.namespace} at {path or '/'}", hint=hint)
         here = f"{path}/{tag.namespace}:{tag.name}"
 
         for attr in elem.attrib:
-            if attr != OPAQUE_ATTR:
+            if attr not in (OPAQUE_ATTR, STRING_ATTR):
                 a_ns, a_local = _split(attr)
                 if a_ns == INSPECTOR_NS:
                     raise WBXMLEncodeError(f"Unknown inspector attribute {a_local!r} on {here}")
@@ -95,6 +99,14 @@ class _Encoder:
             opaque_mode = "text"
         children = [c for c in elem if isinstance(c.tag, str)]
         text = elem.text or ""
+        string_mode = elem.get(STRING_ATTR)
+        if string_mode is not None:
+            if string_mode != "base64" or children or opaque_mode not in (None, "none"):
+                raise WBXMLEncodeError(f"{here}: {STRING_ATTR} must be 'base64' on a text-only, non-opaque element")
+            try:
+                text = base64.b64decode("".join(text.split()), validate=True).decode("utf-8")
+            except (binascii.Error, ValueError) as exc:
+                raise WBXMLEncodeError(f"{here}: invalid base64 string content ({exc})") from exc
 
         if opaque_mode not in (None, "none"):
             if children:
@@ -152,3 +164,16 @@ def encode(root: ET.Element, *, default_namespace: str | None = None) -> bytes:
     enc = _Encoder(default_namespace)
     enc.element(root, "")
     return bytes(enc.out)
+
+
+def unsupported_tags(root: ET.Element, version: str) -> list[str]:
+    """Paths of elements whose token [MS-ASWBXML] does not list for *version*."""
+    out: list[str] = []
+    for elem in root.iter():
+        if not isinstance(elem.tag, str):
+            continue
+        ns, local = _split(elem.tag)
+        tag = lookup_tag(ns, local) if ns else None
+        if tag is not None and not tag.supported_in(version):
+            out.append(f"{tag.namespace}:{tag.name} (listed for {tag.versions})")
+    return sorted(set(out))

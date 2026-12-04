@@ -13,13 +13,14 @@ import xml.etree.ElementTree as ET
 
 from .codepages import INSPECTOR_NS, UNKNOWN_NS, lookup_tag, lookup_token, namespaces
 from .decoder import OPAQUE_ATTR, DecodeResult, decode
-from .encoder import encode
+from .encoder import encode, unsupported_tags
 from .hexdump import annotated, hexdump
-from .xmlio import parse_xml, to_xml
+from .xmlio import STRING_ATTR, parse_xml, to_xml
 
 __all__ = [
     "INSPECTOR_NS",
     "OPAQUE_ATTR",
+    "STRING_ATTR",
     "UNKNOWN_NS",
     "DecodeResult",
     "annotated",
@@ -31,6 +32,7 @@ __all__ = [
     "namespaces",
     "parse_xml",
     "to_xml",
+    "unsupported_tags",
     "wbxml_to_xml",
     "xml_to_wbxml",
 ]

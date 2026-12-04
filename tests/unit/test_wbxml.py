@@ -8,7 +8,17 @@ import xml.etree.ElementTree as ET
 import pytest
 
 from eas_inspector.errors import WBXMLDecodeError, WBXMLEncodeError, XMLInputError
-from eas_inspector.wbxml import annotated, decode, encode, hexdump, parse_xml, to_xml, wbxml_to_xml, xml_to_wbxml
+from eas_inspector.wbxml import (
+    annotated,
+    decode,
+    encode,
+    hexdump,
+    parse_xml,
+    to_xml,
+    unsupported_tags,
+    wbxml_to_xml,
+    xml_to_wbxml,
+)
 from eas_inspector.wbxml._codepage_data import CODE_PAGE_DATA
 from eas_inspector.wbxml.codepages import PAGES_BY_NUMBER, lookup_tag, lookup_token, normalize_namespace
 from eas_inspector.wbxml.decoder import OPAQUE_ATTR
@@ -269,3 +279,48 @@ def test_to_xml_is_deterministic_and_reparseable() -> None:
     assert 'xmlns="AirSync"' in a
     assert "xmlns:contacts=" in a
     assert encode(parse_xml(a)) == SPEC_EXAMPLE
+
+
+def test_crlf_survives_xml_round_trip() -> None:
+    # Mail bodies and MIME use CRLF; an XML parser would normalise a literal CR away.
+    root = ET.Element("{AirSyncBase}Body")
+    ET.SubElement(root, "{AirSyncBase}Data").text = "line 1\r\nline 2\r\n"
+    data = encode(root)
+    assert encode(parse_xml(to_xml(decode(data).root))) == data
+
+
+def test_text_with_xml_illegal_characters_round_trips() -> None:
+    root = ET.Element("{Email}Subject")
+    root.text = "tab\tvertical\x0bform\x0c"
+    data = encode(root)
+    xml = to_xml(decode(data).root)
+    assert 'wbxml:string="base64"' in xml
+    assert encode(parse_xml(xml)) == data
+
+
+def test_mixed_content_is_written_verbatim() -> None:
+    root = parse_xml('<Sync xmlns="AirSync">\n …\n  <Status>1</Status>\n …\n</Sync>')
+    data = encode(root)
+    assert encode(parse_xml(to_xml(decode(data).root))) == data
+
+
+def test_tag_names_are_case_sensitive() -> None:
+    with pytest.raises(WBXMLEncodeError) as ei:
+        encode(parse_xml("<FolderSync xmlns='FolderHierarchy'><synckey>0</synckey></FolderSync>"))
+    assert ei.value.hint is not None and "SyncKey" in ei.value.hint
+
+
+def test_spec_spelling_aliases() -> None:
+    # [MS-ASPROV] spells Provision 0x21 "AllowWifi" as well as "AllowWiFi".
+    assert lookup_tag("Provision", "AllowWifi") == lookup_tag("Provision", "AllowWiFi")
+    assert lookup_tag("Email", "AttOid") is not None
+
+
+def test_unsupported_tags_for_protocol_version() -> None:
+    root = parse_xml(
+        "<Sync xmlns='AirSync'><Collections><Collection><SyncKey>1</SyncKey><CollectionId>1</CollectionId>"
+        "<Options><Truncation>1</Truncation></Options></Collection></Collections></Sync>"
+    )
+    issues = unsupported_tags(root, "16.1")
+    assert issues == ["AirSync:Truncation (listed for 2.5)"]
+    assert unsupported_tags(root, "2.5") == []
