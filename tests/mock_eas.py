@@ -1,0 +1,684 @@
+"""A small *mock* ActiveSync server for local tests.
+
+This is NOT Exchange. It implements just enough of [MS-ASHTTP]/[MS-ASCMD]/
+[MS-ASPROV] behaviour to exercise the client: OPTIONS, Basic/NTLM auth,
+optional TLS client certificates, two-phase Provision, FolderSync, Sync,
+GetItemEstimate, Settings, ItemOperations Fetch and SendMail. Passing tests
+against this server does not mean a real Exchange server behaves the same.
+"""
+
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import ipaddress
+import ssl
+import threading
+import xml.etree.ElementTree as ET
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.serialization import pkcs12
+from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+from eas_inspector.query import parse_query
+from eas_inspector.wbxml import decode, encode
+
+E_ = ET.Element
+
+
+def el(ns: str, name: str, text: str | None = None, *children: ET.Element) -> ET.Element:
+    e = ET.Element(f"{{{ns}}}{name}")
+    if text is not None:
+        e.text = text
+    for c in children:
+        e.append(c)
+    return e
+
+
+# ---------------------------------------------------------------------------
+# PKI
+# ---------------------------------------------------------------------------
+@dataclass
+class PKI:
+    directory: Path
+    ca_pem: Path
+    server_cert: Path
+    server_key: Path
+    client_pem_combined: Path  # cert + unencrypted key
+    client_crt: Path
+    client_key_encrypted: Path  # password "keypass"
+    client_p12: Path  # password "p12pass"
+    other_ca_client_pem: Path  # client cert signed by an untrusted CA
+
+
+def _name(cn: str) -> x509.Name:
+    return x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+
+
+def _cert(
+    subject: str,
+    issuer_name: x509.Name,
+    pub: Any,
+    signer: Any,
+    *,
+    ca: bool,
+    eku: Any = None,
+    san: list[x509.GeneralName] | None = None,
+) -> x509.Certificate:
+    now = dt.datetime.now(dt.UTC)
+    b = (
+        x509.CertificateBuilder()
+        .subject_name(_name(subject))
+        .issuer_name(issuer_name)
+        .public_key(pub)
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - dt.timedelta(minutes=5))
+        .not_valid_after(now + dt.timedelta(days=2))
+        .add_extension(x509.BasicConstraints(ca=ca, path_length=None), critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(pub), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(signer.public_key()), critical=False)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=not ca,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=ca,
+                crl_sign=ca,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+    )
+    if eku:
+        b = b.add_extension(x509.ExtendedKeyUsage(eku), critical=False)
+    if san:
+        b = b.add_extension(x509.SubjectAlternativeName(san), critical=False)
+    return b.sign(signer, hashes.SHA256())
+
+
+def make_pki(directory: Path) -> PKI:
+    directory.mkdir(parents=True, exist_ok=True)
+    pem = serialization.Encoding.PEM
+    ca_key = ec.generate_private_key(ec.SECP256R1())
+    ca = _cert("EAS Inspector Test CA", _name("EAS Inspector Test CA"), ca_key.public_key(), ca_key, ca=True)
+    srv_key = ec.generate_private_key(ec.SECP256R1())
+    srv = _cert(
+        "localhost",
+        ca.subject,
+        srv_key.public_key(),
+        ca_key,
+        ca=False,
+        eku=[ExtendedKeyUsageOID.SERVER_AUTH],
+        san=[x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))],
+    )
+    cli_key = ec.generate_private_key(ec.SECP256R1())
+    cli = _cert(
+        "test-device", ca.subject, cli_key.public_key(), ca_key, ca=False, eku=[ExtendedKeyUsageOID.CLIENT_AUTH]
+    )
+    other_ca_key = ec.generate_private_key(ec.SECP256R1())
+    other_key = ec.generate_private_key(ec.SECP256R1())
+    other = _cert(
+        "rogue-device",
+        _name("Other CA"),
+        other_key.public_key(),
+        other_ca_key,
+        ca=False,
+        eku=[ExtendedKeyUsageOID.CLIENT_AUTH],
+    )
+
+    def key_bytes(k: Any, password: bytes | None = None) -> bytes:
+        enc = serialization.BestAvailableEncryption(password) if password else serialization.NoEncryption()
+        return k.private_bytes(pem, serialization.PrivateFormat.PKCS8, enc)
+
+    p = PKI(
+        directory=directory,
+        ca_pem=directory / "ca.pem",
+        server_cert=directory / "server.pem",
+        server_key=directory / "server.key",
+        client_pem_combined=directory / "client-combined.pem",
+        client_crt=directory / "client.crt",
+        client_key_encrypted=directory / "client-enc.key",
+        client_p12=directory / "client.p12",
+        other_ca_client_pem=directory / "other-client.pem",
+    )
+    p.ca_pem.write_bytes(ca.public_bytes(pem))
+    p.server_cert.write_bytes(srv.public_bytes(pem))
+    p.server_key.write_bytes(key_bytes(srv_key))
+    p.client_pem_combined.write_bytes(cli.public_bytes(pem) + key_bytes(cli_key))
+    p.client_crt.write_bytes(cli.public_bytes(serialization.Encoding.DER))
+    p.client_key_encrypted.write_bytes(key_bytes(cli_key, b"keypass"))
+    p.client_p12.write_bytes(
+        pkcs12.serialize_key_and_certificates(
+            b"test", cli_key, cli, [ca], serialization.BestAvailableEncryption(b"p12pass")
+        )
+    )
+    p.other_ca_client_pem.write_bytes(other.public_bytes(pem) + key_bytes(other_key))
+    return p
+
+
+# ---------------------------------------------------------------------------
+# Server
+# ---------------------------------------------------------------------------
+@dataclass
+class MockConfig:
+    auth: str = "basic"  # basic | ntlm | none
+    username: str = "testuser"
+    password: str = "Passw0rd!"
+    versions: str = "14.0,14.1,16.0,16.1"
+    require_provisioning: bool = True
+    accept_not_applied_ack: bool = False
+    policy: dict[str, str] = field(default_factory=lambda: {"DevicePasswordEnabled": "0", "AllowCamera": "1"})
+    redirect_to: str | None = None
+    status_override: int | None = None
+    slow_seconds: float = 0.0
+    set_cookie: bool = False
+
+
+class MockState:
+    def __init__(self, cfg: MockConfig) -> None:
+        self.cfg = cfg
+        self.requests: list[dict[str, Any]] = []
+        self.temp_key = "1111111111"
+        self.final_key = "2222222222"
+        self.sent_mime: list[bytes] = []
+        self.lock = threading.Lock()
+
+
+def _wbxml_response(handler: BaseHTTPRequestHandler, root: ET.Element | None, status: int = 200) -> None:
+    body = encode(root) if root is not None else b""
+    handler.send_response(status)
+    if body:
+        handler.send_header("Content-Type", "application/vnd.ms-sync.wbxml")
+    handler.send_header("Content-Length", str(len(body)))
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server: Any
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+    # -- auth -----------------------------------------------------------
+    def _authenticated(self) -> bool:
+        cfg: MockConfig = self.server.mock.cfg
+        hdr = self.headers.get("Authorization", "")
+        if cfg.auth == "none":
+            return True
+        if cfg.auth == "basic":
+            if hdr.startswith("Basic "):
+                user, _, pw = base64.b64decode(hdr[6:]).decode().partition(":")
+                return user.split("\\")[-1] == cfg.username and pw == cfg.password
+            return False
+        if cfg.auth == "ntlm":
+            import spnego
+
+            if not hdr.startswith("NTLM "):
+                return False
+            token = base64.b64decode(hdr[5:])
+            ctx = getattr(self, "_ntlm", None)
+            if ctx is None:
+                ctx = spnego.server(protocol="ntlm")
+                self._ntlm = ctx
+            try:
+                out = ctx.step(token)
+            except Exception:  # noqa: BLE001
+                self._ntlm = None
+                return False
+            if out:
+                self._ntlm_challenge = base64.b64encode(out).decode()
+                return False
+            self._ntlm = None
+            return bool(ctx.complete)
+        return False
+
+    def _challenge(self) -> None:
+        cfg: MockConfig = self.server.mock.cfg
+        self.send_response(401)
+        if cfg.auth == "basic":
+            self.send_header("WWW-Authenticate", 'Basic realm="mock"')
+        elif cfg.auth == "ntlm":
+            ch = getattr(self, "_ntlm_challenge", None)
+            self._ntlm_challenge = None
+            self.send_header("WWW-Authenticate", f"NTLM {ch}" if ch else "NTLM")
+            self.send_header("WWW-Authenticate", "Negotiate")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _record(self, body: bytes) -> None:
+        with self.server.mock.lock:
+            self.server.mock.requests.append(
+                {"method": self.command, "path": self.path, "headers": dict(self.headers.items()), "body": body}
+            )
+
+    # -- handlers -------------------------------------------------------
+    def do_OPTIONS(self) -> None:
+        self._record(b"")
+        cfg: MockConfig = self.server.mock.cfg
+        if not self._authenticated():
+            self._challenge()
+            return
+        self.send_response(200)
+        self.send_header("MS-Server-ActiveSync", "15.20.0000.000-mock")
+        self.send_header("MS-ASProtocolVersions", cfg.versions)
+        self.send_header(
+            "MS-ASProtocolCommands",
+            "Sync,SendMail,SmartForward,SmartReply,GetAttachment,FolderSync,FolderCreate,FolderDelete,"
+            "FolderUpdate,MoveItems,GetItemEstimate,MeetingResponse,Search,Settings,Ping,ItemOperations,"
+            "Provision,ResolveRecipients,ValidateCert,Find",
+        )
+        if cfg.set_cookie:
+            self.send_header("Set-Cookie", "X-MockCookie=abc123; path=/; secure; HttpOnly")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_POST(self) -> None:
+        length = int(self.headers.get("Content-Length", "0") or 0)
+        body = self.rfile.read(length) if length else b""
+        self._record(body)
+        mock: MockState = self.server.mock
+        cfg = mock.cfg
+        if cfg.slow_seconds:
+            import time
+
+            time.sleep(cfg.slow_seconds)
+        if not self._authenticated():
+            self._challenge()
+            return
+        if cfg.redirect_to:
+            self.send_response(451)
+            self.send_header("X-MS-Location", cfg.redirect_to)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        q = parse_query(urlsplit(self.path).query)
+        if q.encoding == "plain":
+            version = self.headers.get("MS-ASProtocolVersion")
+            policy_key = self.headers.get("X-MS-PolicyKey")
+        else:
+            version = q.protocol_version
+            policy_key = str(q.policy_key) if q.policy_key is not None else None
+        if not q.device_id or not version:
+            self.send_response(400)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        root = decode(body).root if body else None
+        cmd = q.command
+        if cfg.status_override is not None and cmd != "Provision":
+            _wbxml_response(
+                self,
+                el("FolderHierarchy", "FolderSync", None, el("FolderHierarchy", "Status", str(cfg.status_override))),
+            )
+            return
+        if cmd == "Provision":
+            self._provision(root, version)
+            return
+        if cfg.require_provisioning and policy_key != mock.final_key:
+            ns = {
+                "FolderSync": "FolderHierarchy",
+                "Sync": "AirSync",
+                "Settings": "Settings",
+                "GetItemEstimate": "GetItemEstimate",
+                "ItemOperations": "ItemOperations",
+                "SendMail": "ComposeMail",
+            }.get(cmd, "FolderHierarchy")
+            _wbxml_response(self, el(ns, cmd, None, el(ns, "Status", "142")))
+            return
+        handler = getattr(self, f"_cmd_{cmd}", None)
+        if handler is None:
+            self.send_response(501)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        handler(root, version)
+
+    def _provision(self, root: ET.Element | None, version: str) -> None:
+        mock: MockState = self.server.mock
+        assert root is not None
+        policy = root.find("{Provision}Policies/{Provision}Policy")
+        ack_key = policy.findtext("{Provision}PolicyKey") if policy is not None else None
+        has_devinfo = root.find("{Settings}DeviceInformation") is not None
+        if ack_key is None:
+            if version in ("14.1", "16.0", "16.1") and not has_devinfo:
+                _wbxml_response(self, el("Provision", "Provision", None, el("Provision", "Status", "165")))
+                return
+            if version == "14.0" and has_devinfo:
+                _wbxml_response(self, el("Provision", "Provision", None, el("Provision", "Status", "2")))
+                return
+            doc = el("Provision", "EASProvisionDoc")
+            for k, v in mock.cfg.policy.items():
+                doc.append(el("Provision", k, v))
+            resp = el("Provision", "Provision")
+            if has_devinfo:
+                resp.append(el("Settings", "DeviceInformation", None, el("Settings", "Status", "1")))
+            resp.append(el("Provision", "Status", "1"))
+            resp.append(
+                el(
+                    "Provision",
+                    "Policies",
+                    None,
+                    el(
+                        "Provision",
+                        "Policy",
+                        None,
+                        el("Provision", "PolicyType", "MS-EAS-Provisioning-WBXML"),
+                        el("Provision", "Status", "1"),
+                        el("Provision", "PolicyKey", mock.temp_key),
+                        el("Provision", "Data", None, doc),
+                    ),
+                )
+            )
+            _wbxml_response(self, resp)
+            return
+        status = policy.findtext("{Provision}Status") if policy is not None else None
+        if ack_key != mock.temp_key:
+            _wbxml_response(
+                self,
+                el(
+                    "Provision",
+                    "Provision",
+                    None,
+                    el("Provision", "Status", "1"),
+                    el(
+                        "Provision",
+                        "Policies",
+                        None,
+                        el(
+                            "Provision",
+                            "Policy",
+                            None,
+                            el("Provision", "PolicyType", "MS-EAS-Provisioning-WBXML"),
+                            el("Provision", "Status", "5"),
+                        ),
+                    ),
+                ),
+            )
+            return
+        if status != "1" and not mock.cfg.accept_not_applied_ack:
+            # Mock behaviour: refuse clients that did not apply the policy (cf. [MS-ASPROV] 3.1.5.2 / 139).
+            _wbxml_response(self, el("Provision", "Provision", None, el("Provision", "Status", "139")))
+            return
+        _wbxml_response(
+            self,
+            el(
+                "Provision",
+                "Provision",
+                None,
+                el("Provision", "Status", "1"),
+                el(
+                    "Provision",
+                    "Policies",
+                    None,
+                    el(
+                        "Provision",
+                        "Policy",
+                        None,
+                        el("Provision", "PolicyType", "MS-EAS-Provisioning-WBXML"),
+                        el("Provision", "Status", "1"),
+                        el("Provision", "PolicyKey", mock.final_key),
+                    ),
+                ),
+            ),
+        )
+
+    def _cmd_FolderSync(self, root: ET.Element | None, version: str) -> None:
+        assert root is not None
+        key = root.findtext("{FolderHierarchy}SyncKey")
+        ns = "FolderHierarchy"
+        if key != "0":
+            _wbxml_response(
+                self,
+                el(
+                    ns,
+                    "FolderSync",
+                    None,
+                    el(ns, "Status", "1"),
+                    el(ns, "SyncKey", "2"),
+                    el(ns, "Changes", None, el(ns, "Count", "0")),
+                ),
+            )
+            return
+        changes = el(ns, "Changes", None, el(ns, "Count", "3"))
+        for sid, name, t in (("1", "Inbox", "2"), ("2", "Sent Items", "5"), ("3", "Calendar", "8")):
+            changes.append(
+                el(
+                    ns,
+                    "Add",
+                    None,
+                    el(ns, "ServerId", sid),
+                    el(ns, "ParentId", "0"),
+                    el(ns, "DisplayName", name),
+                    el(ns, "Type", t),
+                )
+            )
+        _wbxml_response(self, el(ns, "FolderSync", None, el(ns, "Status", "1"), el(ns, "SyncKey", "1"), changes))
+
+    def _cmd_Sync(self, root: ET.Element | None, version: str) -> None:
+        assert root is not None
+        ns = "AirSync"
+        col = root.find("{AirSync}Collections/{AirSync}Collection")
+        assert col is not None
+        key = col.findtext("{AirSync}SyncKey")
+        cid = col.findtext("{AirSync}CollectionId")
+        if key == "0":
+            _wbxml_response(
+                self,
+                el(
+                    ns,
+                    "Sync",
+                    None,
+                    el(
+                        ns,
+                        "Collections",
+                        None,
+                        el(
+                            ns,
+                            "Collection",
+                            None,
+                            el(ns, "SyncKey", "100"),
+                            el(ns, "CollectionId", cid),
+                            el(ns, "Status", "1"),
+                        ),
+                    ),
+                ),
+            )
+            return
+        if key != "100":
+            _wbxml_response(
+                self,
+                el(
+                    ns,
+                    "Sync",
+                    None,
+                    el(
+                        ns,
+                        "Collections",
+                        None,
+                        el(
+                            ns,
+                            "Collection",
+                            None,
+                            el(ns, "SyncKey", "0"),
+                            el(ns, "CollectionId", cid),
+                            el(ns, "Status", "3"),
+                        ),
+                    ),
+                ),
+            )
+            return
+        cmds = el(ns, "Commands")
+        for i in (1, 2):
+            cmds.append(
+                el(
+                    ns,
+                    "Add",
+                    None,
+                    el(ns, "ServerId", f"{cid}:{i}"),
+                    el(
+                        ns,
+                        "ApplicationData",
+                        None,
+                        el("Email", "To", '"Test Recipient" <recipient@example.test>'),
+                        el("Email", "From", '"Alice Example" <alice@example.test>'),
+                        el("Email", "Subject", f"Confidential subject {i}"),
+                        el("Email", "DateReceived", "2026-01-01T00:00:00.000Z"),
+                        el("Email", "Read", "0"),
+                        el(
+                            "AirSyncBase",
+                            "Body",
+                            None,
+                            el("AirSyncBase", "Type", "1"),
+                            el("AirSyncBase", "EstimatedDataSize", "42"),
+                            el("AirSyncBase", "Truncated", "0"),
+                            el("AirSyncBase", "Data", f"Secret body text number {i}"),
+                        ),
+                    ),
+                )
+            )
+        _wbxml_response(
+            self,
+            el(
+                ns,
+                "Sync",
+                None,
+                el(
+                    ns,
+                    "Collections",
+                    None,
+                    el(
+                        ns,
+                        "Collection",
+                        None,
+                        el(ns, "SyncKey", "101"),
+                        el(ns, "CollectionId", cid),
+                        el(ns, "Status", "1"),
+                        cmds,
+                    ),
+                ),
+            ),
+        )
+
+    def _cmd_GetItemEstimate(self, root: ET.Element | None, version: str) -> None:
+        assert root is not None
+        ns = "GetItemEstimate"
+        col = root.find("{GetItemEstimate}Collections/{GetItemEstimate}Collection")
+        assert col is not None
+        cls_in_options = col.find("{AirSync}Options/{AirSync}Class") is not None
+        cid = col.findtext("{GetItemEstimate}CollectionId")
+        status = "1" if col.find("{AirSync}SyncKey") is not None else "2"
+        resp = el(
+            ns,
+            "Response",
+            None,
+            el(ns, "Status", status),
+            el(ns, "Collection", None, el(ns, "CollectionId", cid), el(ns, "Estimate", "2" if cls_in_options else "0")),
+        )
+        _wbxml_response(self, el(ns, "GetItemEstimate", None, resp))
+
+    def _cmd_Settings(self, root: ET.Element | None, version: str) -> None:
+        ns = "Settings"
+        _wbxml_response(
+            self,
+            el(
+                ns,
+                "Settings",
+                None,
+                el(ns, "Status", "1"),
+                el(
+                    ns,
+                    "UserInformation",
+                    None,
+                    el(ns, "Status", "1"),
+                    el(ns, "Get", None, el(ns, "EmailAddresses", None, el(ns, "SMTPAddress", "testuser@example.test"))),
+                ),
+            ),
+        )
+
+    def _cmd_ItemOperations(self, root: ET.Element | None, version: str) -> None:
+        assert root is not None
+        ns = "ItemOperations"
+        sid = root.findtext("{ItemOperations}Fetch/{AirSync}ServerId")
+        _wbxml_response(
+            self,
+            el(
+                ns,
+                "ItemOperations",
+                None,
+                el(ns, "Status", "1"),
+                el(
+                    ns,
+                    "Response",
+                    None,
+                    el(
+                        ns,
+                        "Fetch",
+                        None,
+                        el(ns, "Status", "1"),
+                        el("AirSync", "ServerId", sid),
+                        el(
+                            ns,
+                            "Properties",
+                            None,
+                            el("Email", "Subject", "Fetched"),
+                            el(
+                                "AirSyncBase",
+                                "Body",
+                                None,
+                                el("AirSyncBase", "Type", "1"),
+                                el("AirSyncBase", "EstimatedDataSize", "11"),
+                                el("AirSyncBase", "Data", "Hello world"),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+
+    def _cmd_SendMail(self, root: ET.Element | None, version: str) -> None:
+        assert root is not None
+        mime = root.find("{ComposeMail}Mime")
+        self.server.mock.sent_mime.append((mime.text or "").encode() if mime is not None else b"")
+        _wbxml_response(self, None)
+
+
+class MockServer:
+    def __init__(
+        self, cfg: MockConfig, pki: PKI | None, *, require_client_cert: bool = False, tls: bool = True
+    ) -> None:
+        self.mock = MockState(cfg)
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd.mock = self.mock  # type: ignore[attr-defined]
+        self.httpd.daemon_threads = True
+        if tls:
+            assert pki is not None
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.load_cert_chain(pki.server_cert, pki.server_key)
+            if require_client_cert:
+                ctx.verify_mode = ssl.CERT_REQUIRED
+                ctx.load_verify_locations(pki.ca_pem)
+            self.httpd.socket = ctx.wrap_socket(self.httpd.socket, server_side=True)
+        self.port = self.httpd.server_address[1]
+        scheme = "https" if tls else "http"
+        self.url = f"{scheme}://localhost:{self.port}/Microsoft-Server-ActiveSync"
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def __enter__(self) -> MockServer:
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()

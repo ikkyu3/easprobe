@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Sync GetChanges request ([MS-ASCMD] 2.2.1.21). Replace SyncKey/CollectionId with values from
+     'eas-inspector sync' or 'folders'. -->
+<Sync xmlns="AirSync" xmlns:airsyncbase="AirSyncBase">
+  <Collections>
+    <Collection>
+      <SyncKey>REPLACE_WITH_SYNC_KEY</SyncKey>
+      <CollectionId>REPLACE_WITH_COLLECTION_ID</CollectionId>
+      <GetChanges/>
+      <WindowSize>5</WindowSize>
+      <Options>
+        <FilterType>3</FilterType>
+        <airsyncbase:BodyPreference>
+          <airsyncbase:Type>1</airsyncbase:Type>
+          <airsyncbase:TruncationSize>1024</airsyncbase:TruncationSize>
+        </airsyncbase:BodyPreference>
+      </Options>
+    </Collection>
+  </Collections>
+</Sync>

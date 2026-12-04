@@ -1,0 +1,188 @@
+"""Builds settings, credentials, transport and client from parsed CLI arguments."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from dataclasses import dataclass
+from typing import Any
+
+from .auth import AuthConfig, build_auth
+from .certificates import ClientCertificate, load_client_certificate
+from .client import EASClient
+from .config import Settings, apply_mapping, load_profile
+from .credentials import Secret, SecretSources, get_cert_password, get_password, get_token
+from .errors import ConfigError
+from .evidence import FULL_WARNING, EvidenceRecorder
+from .masking import redact_url
+from .session import DeviceState, StateStore
+from .tlsutil import make_ssl_context
+from .transport import Transport, TransportOptions
+
+# CLI destination name -> Settings attribute
+_CLI_TO_SETTINGS = {
+    "url": "url",
+    "username": "username",
+    "domain": "domain",
+    "auth": "auth",
+    "ntlm_cbt": "ntlm_channel_binding",
+    "device_id": "device_id",
+    "device_type": "device_type",
+    "user_agent": "user_agent",
+    "protocol_version": "protocol_version",
+    "query_format": "query_format",
+    "ca_bundle": "ca_bundle",
+    "tls_min_version": "tls_min_version",
+    "client_cert": "client_cert",
+    "client_key": "client_key",
+    "proxy": "proxy",
+    "connect_timeout": "connect_timeout",
+    "read_timeout": "read_timeout",
+    "max_requests": "max_requests",
+    "max_retries": "max_retries",
+    "request_delay": "request_delay",
+    "state_dir": "state_dir",
+    "evidence_dir": "evidence_dir",
+    "evidence_level": "evidence_level",
+}
+
+
+def settings_from_args(args: argparse.Namespace) -> Settings:
+    s = Settings()
+    if getattr(args, "config", None):
+        apply_mapping(s, load_profile(args.config), source=args.config)
+    for cli_name, attr in _CLI_TO_SETTINGS.items():
+        value = getattr(args, cli_name, None)
+        if value is not None:
+            setattr(s, attr, value)
+    if getattr(args, "insecure", False):
+        s.verify_tls = False
+    return s
+
+
+@dataclass
+class Runtime:
+    settings: Settings
+    transport: Transport
+    client: EASClient
+    store: StateStore
+    state: DeviceState
+    evidence: EvidenceRecorder | None
+    client_cert: ClientCertificate | None
+    persist: bool
+    ssl_context: Any
+
+    def save_state(self) -> None:
+        if self.persist:
+            self.store.save(self.state, requested_device_id=self.settings.device_id)
+
+    def close(self) -> None:
+        self.transport.close()
+
+
+def _secret_sources(args: argparse.Namespace) -> SecretSources:
+    return SecretSources(
+        password_file=getattr(args, "password_file", None),
+        password_stdin=getattr(args, "password_stdin", False),
+        cert_password_file=getattr(args, "cert_password_file", None),
+        token_file=getattr(args, "token_file", None),
+        interactive=not getattr(args, "no_prompt", False),
+    )
+
+
+def load_cert(settings: Settings, sources: SecretSources) -> ClientCertificate | None:
+    if not settings.client_cert:
+        return None
+
+    def provider(label: str) -> Secret | None:
+        return get_cert_password(sources, prompt_label=label)
+
+    cert = load_client_certificate(settings.client_cert, settings.client_key, password_provider=provider)
+    for w in cert.warnings():
+        print(f"warning: {w}", file=sys.stderr)
+    return cert
+
+
+def build_runtime(args: argparse.Namespace, *, need_auth: bool = True) -> Runtime:
+    settings = settings_from_args(args)
+    settings.validate(need_url=True)
+    assert settings.url is not None
+    sources = _secret_sources(args)
+
+    if not settings.verify_tls:
+        print("warning: TLS certificate verification is DISABLED (--insecure)", file=sys.stderr)
+
+    client_cert = load_cert(settings, sources)
+    ctx = make_ssl_context(
+        verify=settings.verify_tls,
+        ca_bundle=settings.ca_bundle,
+        min_version=settings.tls_min_version,
+        client_cert=client_cert,
+    )
+
+    auth_obj = None
+    if need_auth and settings.auth != "none":
+        password = None
+        token = None
+        if settings.auth in ("basic", "ntlm"):
+            if not settings.username:
+                raise ConfigError(f"--username is required for {settings.auth} authentication")
+            password = get_password(sources, username=settings.username)
+        elif settings.auth == "bearer":
+            token = get_token(sources)
+        auth_obj = build_auth(
+            AuthConfig(
+                method=settings.auth,
+                username=settings.username,
+                domain=settings.domain,
+                password=password,
+                token=token,
+                ntlm_channel_binding=settings.ntlm_channel_binding,
+            )
+        )
+
+    transport = Transport(
+        TransportOptions(
+            base_url=settings.url,
+            verify=settings.verify_tls,
+            ca_bundle=settings.ca_bundle,
+            proxy=settings.proxy,
+            connect_timeout=settings.connect_timeout,
+            read_timeout=settings.read_timeout,
+            max_requests=settings.max_requests,
+            max_retries=settings.max_retries,
+            request_delay=settings.request_delay,
+            max_response_bytes=settings.max_response_bytes,
+            user_agent=settings.user_agent,
+        ),
+        ctx,
+        auth=auth_obj,
+    )
+
+    store = StateStore(settings.state_dir)
+    state = store.load(settings.url, settings.username or "", settings.device_id, settings.device_type)
+    state.device_type = settings.device_type
+    persist = not getattr(args, "no_state", False)
+
+    evidence = None
+    if settings.evidence_dir:
+        evidence = EvidenceRecorder(settings.evidence_dir, settings.evidence_level)
+        if settings.evidence_level == "full":
+            print(f"warning: {FULL_WARNING}", file=sys.stderr)
+        evidence.write_manifest(
+            {
+                "command": getattr(args, "command", None),
+                "endpoint": settings.url,
+                "username": settings.username,
+                "auth": settings.auth,
+                "device_id": state.device_id,
+                "device_type": state.device_type,
+                "protocol_version_setting": settings.protocol_version,
+                "proxy": redact_url(settings.proxy),
+                "tls_verification": settings.verify_tls,
+                "client_certificate": client_cert.info.as_dict() if client_cert else None,
+            }
+        )
+
+    client = EASClient(settings, transport, state, evidence=evidence)
+    return Runtime(settings, transport, client, store, state, evidence, client_cert, persist, ctx)

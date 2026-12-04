@@ -1,0 +1,85 @@
+"""Shared TLS context construction and TLS error classification."""
+
+from __future__ import annotations
+
+import ssl
+from pathlib import Path
+
+from .certificates import ClientCertificate
+from .errors import ConfigError
+
+_TLS_VERSIONS = {
+    "1.0": ssl.TLSVersion.TLSv1,
+    "1.1": ssl.TLSVersion.TLSv1_1,
+    "1.2": ssl.TLSVersion.TLSv1_2,
+    "1.3": ssl.TLSVersion.TLSv1_3,
+}
+
+
+def make_ssl_context(
+    *,
+    verify: bool = True,
+    ca_bundle: str | None = None,
+    min_version: str = "default",
+    client_cert: ClientCertificate | None = None,
+) -> ssl.SSLContext:
+    """Build a client SSL context.
+
+    Certificate verification is on by default. ``ca_bundle`` is *added* to the
+    system trust store (useful for an interception proxy CA such as Burp's).
+    """
+    ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH)
+    if ca_bundle:
+        try:
+            ctx.load_verify_locations(cafile=str(Path(ca_bundle).expanduser()))
+        except (ssl.SSLError, OSError) as exc:
+            raise ConfigError(f"Cannot load CA bundle {ca_bundle}: {exc}") from exc
+    if min_version != "default":
+        if min_version not in _TLS_VERSIONS:
+            raise ConfigError(f"Unknown TLS version {min_version!r}")
+        ctx.minimum_version = _TLS_VERSIONS[min_version]
+        if min_version in ("1.0", "1.1"):
+            # Legacy protocol versions need the security level lowered in OpenSSL 3.
+            ctx.set_ciphers("DEFAULT:@SECLEVEL=0")
+    if not verify:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    if client_cert is not None:
+        client_cert.load_into(ctx)
+    # Allow TLS 1.3 post-handshake client authentication if the server asks.
+    ctx.post_handshake_auth = True
+    return ctx
+
+
+def classify_ssl_error(text: str) -> tuple[str, str | None]:
+    """Return (summary, hint) for an OpenSSL error message."""
+    t = text.lower()
+    if "certificate_verify_failed" in t or "certificate verify failed" in t:
+        if "self-signed" in t or "self signed" in t or "unable to get local issuer" in t:
+            return (
+                "Server certificate verification failed (untrusted issuer)",
+                "If you use an interception proxy (e.g. Burp), pass its CA with --ca-bundle. "
+                "Only use --insecure for diagnosis.",
+            )
+        if "hostname mismatch" in t or "ip address mismatch" in t:
+            return ("Server certificate does not match the host name", "Check the --url host name.")
+        if "expired" in t:
+            return ("Server certificate has expired", None)
+        return ("Server certificate verification failed", "Use --ca-bundle for private CAs.")
+    if "certificate required" in t or "alert certificate required" in t:
+        return (
+            "Server requires a TLS client certificate",
+            "Provide one with --client-cert (PEM/PKCS#12) [--client-key].",
+        )
+    if "bad certificate" in t or "unknown ca" in t or "certificate unknown" in t:
+        return (
+            "Server rejected the TLS client certificate",
+            "Check the certificate chain and the server's trusted CAs.",
+        )
+    if "wrong version number" in t:
+        return ("TLS handshake failed: peer did not speak TLS", "Check the URL scheme/port or proxy settings.")
+    if "unsupported protocol" in t or "no protocols available" in t or "protocol version" in t:
+        return ("No mutually supported TLS protocol version", "See --tls-min-version.")
+    if "handshake failure" in t:
+        return ("TLS handshake failure", "Cipher/protocol mismatch or a client certificate may be required.")
+    return ("TLS error", None)

@@ -1,0 +1,1145 @@
+"""Command-line interface for EAS Inspector."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from . import __version__
+from .client import CommandResult
+from .commands import folders as folders_cmd
+from .commands import misc, provision, sendmail
+from .commands import sync as sync_cmd
+from .config import AUTH_METHODS, EVIDENCE_LEVELS, QUERY_FORMATS, SUPPORTED_PROTOCOL_VERSIONS, TLS_VERSIONS
+from .errors import EASInspectorError, ErrorCategory, SafetyError, UsageError
+from .masking import redact_url
+from .render import Printer, exchange_summary, print_exchange, print_result, result_json
+from .runtime import Runtime, build_runtime, load_cert, settings_from_args
+from .safety import CONFIRM, classify
+from .session import StateStore
+from .status import HTTP_STATUS_MEANINGS, analyze
+from .tlsprobe import probe
+from .tlsutil import make_ssl_context
+from .wbxml import annotated, decode, encode, hexdump, parse_xml, to_xml
+from .wbxml.codepages import PAGES_BY_NUMBER, page_for_namespace
+
+EXIT_CODES = {
+    ErrorCategory.USAGE: 2,
+    ErrorCategory.CONFIG: 2,
+    ErrorCategory.CREDENTIALS: 2,
+    ErrorCategory.CERTIFICATE: 3,
+    ErrorCategory.NETWORK: 3,
+    ErrorCategory.PROXY: 3,
+    ErrorCategory.TLS: 3,
+    ErrorCategory.AUTHENTICATION: 4,
+    ErrorCategory.HTTP: 5,
+    ErrorCategory.EAS_STATUS: 6,
+    ErrorCategory.PROTOCOL: 6,
+    ErrorCategory.WBXML: 7,
+    ErrorCategory.XML: 7,
+    ErrorCategory.STATE: 7,
+    ErrorCategory.SAFETY: 8,
+    ErrorCategory.LIMIT: 9,
+}
+
+DEVICE_NOTICE = (
+    "note: POST commands register/update an ActiveSync device partnership for DeviceId {dev} "
+    "(DeviceType {dtype}) on the server; it is visible to the mailbox owner and administrators."
+)
+
+# ---------------------------------------------------------------------------
+# argument parsing
+# ---------------------------------------------------------------------------
+
+
+def _common_output(p: argparse.ArgumentParser) -> None:
+    g = p.add_argument_group("output")
+    g.add_argument("--json", action="store_true", help="print machine-readable JSON instead of text")
+    g.add_argument("-v", "--verbose", action="count", default=0, help="show HTTP headers (masked)")
+    g.add_argument("--show-xml", action="store_true", help="print request/response XML (masked)")
+    g.add_argument("--show-wbxml", action="store_true", help="print raw WBXML as a hex dump (NOT masked)")
+    g.add_argument(
+        "--unmask", action="store_true", help="do not mask personal data in printed XML (console only; use with care)"
+    )
+
+
+def _network_options(p: argparse.ArgumentParser) -> None:
+    t = p.add_argument_group("target")
+    t.add_argument("--config", metavar="FILE", help="TOML profile with default settings (no secrets)")
+    t.add_argument("--url", help="ActiveSync endpoint URL, e.g. https://mail.example.com/Microsoft-Server-ActiveSync")
+    t.add_argument("-u", "--username", help="account name (UPN, DOMAIN\\user or user)")
+    t.add_argument("--domain", help="NT domain (prepended as DOMAIN\\user if the username has no domain)")
+    t.add_argument("--auth", choices=AUTH_METHODS, help="HTTP authentication method (default: basic)")
+    t.add_argument(
+        "--no-ntlm-cbt",
+        dest="ntlm_cbt",
+        action="store_false",
+        default=None,
+        help="do not send NTLM channel binding tokens (EPA)",
+    )
+    s = p.add_argument_group("secrets (never passed as plain arguments)")
+    s.add_argument("--password-file", metavar="FILE", help="read the password from the first line of FILE")
+    s.add_argument("--password-stdin", action="store_true", help="read the password from standard input")
+    s.add_argument("--token-file", metavar="FILE", help="read an OAuth bearer token from FILE (--auth bearer)")
+    s.add_argument("--cert-password-file", metavar="FILE", help="read the client key/PKCS#12 password from FILE")
+    s.add_argument("--no-prompt", action="store_true", help="never prompt interactively")
+    c = p.add_argument_group("TLS / client certificate")
+    c.add_argument(
+        "--client-cert", metavar="FILE", help="client certificate: PEM (cert+key), CRT/CER, or PKCS#12 (.pfx/.p12)"
+    )
+    c.add_argument(
+        "--client-key", metavar="FILE", help="private key file when --client-cert holds only the certificate"
+    )
+    c.add_argument("--ca-bundle", metavar="FILE", help="additional trusted CA certificate(s), e.g. Burp's CA (PEM)")
+    c.add_argument("--insecure", action="store_true", help="disable TLS certificate verification (diagnosis only)")
+    c.add_argument("--tls-min-version", choices=TLS_VERSIONS, help="minimum TLS version (default: OpenSSL default)")
+    d = p.add_argument_group("device identity (use a test identity you manage)")
+    d.add_argument("--device-id", help="DeviceId (1-32 alphanumerics); default: random EASI... id stored in state")
+    d.add_argument("--device-type", help="DeviceType (default: EASInspector)")
+    d.add_argument("--user-agent", help="User-Agent header (default: EAS-Inspector/0.1)")
+    d.add_argument(
+        "--protocol-version",
+        choices=["auto", *SUPPORTED_PROTOCOL_VERSIONS],
+        help="EAS protocol version (default: auto = highest common version from OPTIONS)",
+    )
+    d.add_argument("--query-format", choices=QUERY_FORMATS, help="request URI query format (default: plain)")
+    n = p.add_argument_group("network / safety limits")
+    n.add_argument("--proxy", metavar="URL", help="HTTP(S) proxy, e.g. http://127.0.0.1:8080 (Burp)")
+    n.add_argument("--timeout", dest="connect_timeout", type=float, metavar="SEC", help="connect timeout (default 10)")
+    n.add_argument("--read-timeout", type=float, metavar="SEC", help="read timeout (default 30)")
+    n.add_argument("--max-requests", type=int, metavar="N", help="maximum HTTP requests per run (default 20, max 500)")
+    n.add_argument("--max-retries", type=int, metavar="N", help="retries on HTTP 503 (default 0, max 3)")
+    n.add_argument(
+        "--delay", dest="request_delay", type=float, metavar="SEC", help="delay between requests (default 0.5)"
+    )
+    o = p.add_argument_group("state / evidence")
+    o.add_argument("--state-dir", metavar="DIR", help="directory for protocol state (default: XDG state dir)")
+    o.add_argument("--no-state", action="store_true", help="do not save protocol state after this run")
+    o.add_argument("--evidence-dir", metavar="DIR", help="write an evidence trail (JSON/XML/WBXML) to DIR")
+    o.add_argument(
+        "--evidence-level",
+        choices=EVIDENCE_LEVELS,
+        help="minimal | redacted (default) | full (raw, may contain secrets)",
+    )
+    _common_output(p)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="eas-inspector",
+        description=(
+            "Exchange ActiveSync protocol inspection and WBXML tooling.\n"
+            "Use only against systems you are explicitly authorised to test."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    sub = parser.add_subparsers(dest="command", metavar="COMMAND")
+
+    def add(name: str, help_text: str, network: bool = True) -> argparse.ArgumentParser:
+        sp = sub.add_parser(name, help=help_text, description=help_text)
+        if network:
+            _network_options(sp)
+        return sp
+
+    add(
+        "connect",
+        "TLS/HTTP connection check without credentials (TLS version, certificate, client-cert request, "
+        "auth schemes, redirects, timing)",
+    )
+    sp = add("options", "HTTP OPTIONS: supported EAS protocol versions and commands")
+    sp.add_argument("--anonymous", action="store_true", help="send OPTIONS without credentials")
+    sp = add("auth", "check authentication (anonymous vs authenticated OPTIONS; optional mailbox check)")
+    sp.add_argument(
+        "--mailbox-check",
+        action="store_true",
+        help="also send FolderSync (SyncKey 0) to verify mailbox access (creates a device partnership)",
+    )
+    sp = add("provision", "retrieve and assess the EAS device policy (MS-ASPROV)")
+    sp.add_argument(
+        "--acknowledge",
+        action="store_true",
+        help="send the acknowledgement phase; Status 1 only if the tool meets every requirement, else 3",
+    )
+    sp = add("folders", "FolderSync: list folders of the test mailbox")
+    sp.add_argument("--reset", action="store_true", help="start from SyncKey 0 instead of the stored key")
+    sp = add("sync", "Sync: download item changes from one folder (read-only)")
+    _folder_sel(sp)
+    sp.add_argument("--window-size", type=int, default=5, help="items per response (1-100, default 5)")
+    sp.add_argument("--filter-type", type=int, choices=range(0, 9), metavar="0-8", help="FilterType (time window)")
+    sp.add_argument("--body-type", choices=list(sync_cmd.BODY_TYPES), default="plain", help="body preference type")
+    sp.add_argument("--truncation", type=int, default=1024, help="body truncation size in bytes (default 1024)")
+    sp.add_argument(
+        "--pages", type=int, default=1, help="follow MoreAvailable for up to N responses (default 1, max 20)"
+    )
+    sp.add_argument("--reset", action="store_true", help="re-prime the collection with SyncKey 0")
+    sp.add_argument("--show-body", action="store_true", help="print (truncated) body text in the console")
+    sp = add("estimate", "GetItemEstimate: number of items to synchronise in a folder")
+    _folder_sel(sp)
+    sp.add_argument("--filter-type", type=int, choices=range(0, 9), metavar="0-8")
+    sp = add("settings", "Settings: read user information (and optionally set device information)")
+    sp.add_argument("--oof", action="store_true", help="also read Out-of-Office settings")
+    sp.add_argument("--set-device-info", action="store_true", help="send Settings DeviceInformation Set (state change)")
+    sp.add_argument("--confirm", action="store_true", help="confirm state-changing operations non-interactively")
+    sp = add("fetch", "ItemOperations Fetch: retrieve one item of the test mailbox")
+    _folder_sel(sp)
+    sp.add_argument("--server-id", required=True, help="ServerId of the item (from 'sync')")
+    sp.add_argument("--body-type", choices=list(sync_cmd.BODY_TYPES), default="plain")
+    sp.add_argument("--truncation", type=int, default=5120)
+    sp.add_argument("--show-body", action="store_true")
+    sp = add("send-mail", "SendMail: send ONE message to explicitly given test recipient(s) (state change)")
+    sp.add_argument("--to", action="append", required=True, metavar="ADDR", help="recipient (repeat, max 5)")
+    sp.add_argument("--subject", default="EAS Inspector test message")
+    body = sp.add_mutually_exclusive_group()
+    body.add_argument("--body", default="This is a test message sent by EAS Inspector.")
+    body.add_argument("--body-file", metavar="FILE")
+    sp.add_argument("--no-save-in-sent", action="store_true", help="do not set SaveInSentItems")
+    sp.add_argument("--confirm", action="store_true", help="confirm sending non-interactively")
+    sp = add("request", "send a hand-crafted XML/WBXML command body (allowed commands only, safety-checked)")
+    sp.add_argument("--cmd", required=True, help="EAS command name, e.g. FolderSync")
+    src = sp.add_mutually_exclusive_group(required=True)
+    src.add_argument("--xml", metavar="FILE", help="request body as XML")
+    src.add_argument("--wbxml", metavar="FILE", help="request body as WBXML")
+    src.add_argument("--empty", action="store_true", help="send without a body")
+    sp.add_argument("--param", action="append", default=[], metavar="NAME=VALUE", help="extra URI parameter")
+    sp.add_argument("--confirm", action="store_true")
+    sp.add_argument("--save-response", metavar="FILE", help="write the raw response body to FILE")
+
+    sp = add("encode", "convert XML to WBXML (offline)", network=False)
+    sp.add_argument("input", help="XML file ('-' for stdin)")
+    sp.add_argument("-o", "--output", help="output WBXML file (default: hex dump to stdout)")
+    sp.add_argument("--hex", action="store_true", help="also print a hex dump")
+    sp = add("decode", "convert WBXML to XML (offline)", network=False)
+    sp.add_argument("input", help="WBXML file ('-' for stdin); use --from-hex for hex text")
+    sp.add_argument("-o", "--output", help="write XML to FILE")
+    sp.add_argument("--from-hex", action="store_true", help="input is hexadecimal text")
+    sp.add_argument("--lenient", action="store_true", help="do not stop at unknown tokens")
+    sp.add_argument("--annotate", action="store_true", help="print a token-by-token annotated dump")
+    sp.add_argument("--hex", action="store_true", help="print a hex dump of the input")
+    sp.add_argument("--status", action="store_true", help="interpret EAS Status elements")
+    sp = add(
+        "inspect", "analyse saved traffic: raw HTTP message, Burp 'Save items' XML, or WBXML (offline)", network=False
+    )
+    sp.add_argument("input", help="file to analyse")
+    sp.add_argument("--unmask", action="store_true", help="do not mask personal data in printed XML")
+    sp.add_argument("--json", action="store_true")
+    sp = add("codepages", "list WBXML code pages and tokens (offline)", network=False)
+    sp.add_argument("--namespace", help="show the tokens of one namespace (e.g. AirSync)")
+    sp = add("cert-info", "show details of a client certificate file (offline)", network=False)
+    sp.add_argument("--client-cert", required=True)
+    sp.add_argument("--client-key")
+    sp.add_argument("--cert-password-file")
+    sp.add_argument("--no-prompt", action="store_true")
+    sp = add("state", "show or reset stored protocol state", network=False)
+    sp.add_argument("action", choices=["list", "show", "reset"])
+    sp.add_argument("--state-dir")
+    sp.add_argument("--url")
+    sp.add_argument("-u", "--username")
+    sp.add_argument("--device-id")
+    sp.add_argument("--config")
+    return parser
+
+
+def _folder_sel(sp: argparse.ArgumentParser) -> None:
+    g = sp.add_mutually_exclusive_group(required=True)
+    g.add_argument("--folder", help="folder display name or ServerId (from 'folders')")
+    g.add_argument("--collection-id", help="CollectionId (ServerId of the folder)")
+
+
+# ---------------------------------------------------------------------------
+# helpers
+# ---------------------------------------------------------------------------
+
+
+def _confirm(args: argparse.Namespace, what: str) -> bool:
+    if getattr(args, "confirm", False):
+        return True
+    if sys.stdin.isatty():
+        print(f"About to: {what}", file=sys.stderr)
+        answer = input("Type 'yes' to proceed: ")
+        return answer.strip().lower() == "yes"
+    return False
+
+
+def _device_notice(rt: Runtime, p: Printer) -> None:
+    if not p.json_mode:
+        print(DEVICE_NOTICE.format(dev=rt.state.device_id, dtype=rt.state.device_type), file=sys.stderr)
+
+
+def _resolve_collection(rt: Runtime, args: argparse.Namespace) -> tuple[str, str | None]:
+    if args.collection_id:
+        f = rt.state.folders.get(args.collection_id)
+        return args.collection_id, folders_cmd.FOLDER_CLASS.get(f.type) if f else None
+    f = rt.state.find_folder(args.folder)
+    if f is None:
+        raise UsageError(
+            f"Folder {args.folder!r} not found in stored state (or ambiguous)",
+            hint="Run 'eas-inspector folders' first, or use --collection-id.",
+        )
+    return f.server_id, folders_cmd.FOLDER_CLASS.get(f.type)
+
+
+def _show(p: Printer, args: argparse.Namespace, res: CommandResult, key: str) -> None:
+    print_result(p, res, show_xml=args.show_xml, show_wbxml=args.show_wbxml, unmask=args.unmask)
+    p.data.setdefault("results", []).append(result_json(res, include_xml=args.show_xml, unmask=args.unmask))
+
+
+def _read_input(path: str) -> bytes:
+    if path == "-":
+        return sys.stdin.buffer.read()
+    try:
+        return Path(path).expanduser().read_bytes()
+    except OSError as exc:
+        raise UsageError(f"Cannot read {path}: {exc}") from exc
+
+
+def _write_output(path: str, data: bytes | str) -> None:
+    """Write output files owner-only (0600 on POSIX): they may contain mailbox data."""
+    p = Path(path).expanduser()
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data.encode("utf-8") if isinstance(data, str) else data)
+
+
+# ---------------------------------------------------------------------------
+# network commands
+# ---------------------------------------------------------------------------
+
+
+def cmd_connect(args: argparse.Namespace, p: Printer) -> int:
+    rt = build_runtime(args, need_auth=False)
+    try:
+        s = rt.settings
+        assert s.url is not None
+        p.heading(f"Target {s.url}")
+        p.kv("Proxy", redact_url(s.proxy) or "none (direct)")
+        if s.url.startswith("https://"):
+            tls = probe(
+                s.url,
+                rt.ssl_context,
+                proxy=s.proxy,
+                timeout=s.connect_timeout,
+                client_cert_loaded=rt.client_cert is not None,
+            )
+            rt.transport.request_count += 1  # the probe's OPTIONS counts against the budget
+            p.heading("TLS")
+            p.kv("TLS version", tls.tls_version)
+            p.kv("Cipher", tls.cipher)
+            p.kv("Handshake time", f"{tls.handshake_ms} ms" if tls.handshake_ms is not None else None)
+            p.kv("Certificate verified", tls.verified)
+            p.kv("Verification error", tls.verification_error)
+            if tls.server_certificate:
+                c = tls.server_certificate
+                p.kv("Server cert subject", c.subject)
+                p.kv("Server cert issuer", c.issuer)
+                p.kv("Server cert validity", f"{c.not_before} .. {c.not_after}" + ("  [EXPIRED]" if c.expired else ""))
+                p.kv("Server cert SANs", c.subject_alt_names)
+                p.kv("Server cert SHA-256", c.sha256)
+                p.kv("Server key", c.key_type)
+            p.kv(
+                "Client cert requested",
+                tls.client_cert_requested
+                + (f" ({tls.client_cert_request_phase})" if tls.client_cert_request_phase else ""),
+            )
+            p.kv("Renegotiation requested", tls.renegotiation_requested or None)
+            p.kv("Probe HTTP status line", tls.http_status_line)
+            for n in tls.notes:
+                p.line(f"  ! {n}")
+            if s.proxy:
+                p.line(
+                    "  ! Through a proxy, TLS details describe the proxy's TLS session if it intercepts (e.g. Burp)."
+                )
+            p.put("tls", tls.as_dict())
+        result = rt.client.options(authenticate=False, label="connect-options")
+        ex = result.exchange
+        p.heading("HTTP (unauthenticated OPTIONS)")
+        print_exchange(p, ex, show_headers=args.verbose > 0)
+        from .auth import parse_www_authenticate
+
+        schemes = parse_www_authenticate(ex.headers_all("WWW-Authenticate"))
+        p.kv("Offered auth schemes", schemes or None)
+        p.kv("MS-Server-ActiveSync", ex.header("MS-Server-ActiveSync"))
+        p.kv("Server header", ex.header("Server"))
+        p.kv("Protocol versions", result.versions or None)
+        p.put("http", exchange_summary(ex))
+        p.put("auth_schemes", schemes)
+        p.put("protocol_versions", result.versions)
+        return 0
+    finally:
+        rt.save_state()
+        rt.close()
+
+
+def cmd_options(args: argparse.Namespace, p: Printer) -> int:
+    rt = build_runtime(args, need_auth=not args.anonymous)
+    try:
+        result = rt.client.options(authenticate=not args.anonymous)
+        ex = result.exchange
+        p.heading("OPTIONS " + ("(anonymous)" if args.anonymous else f"(auth: {rt.settings.auth})"))
+        print_exchange(p, ex, show_headers=args.verbose > 0)
+        p.kv("MS-Server-ActiveSync", result.server_version)
+        p.kv("Protocol versions", result.versions or "(header absent)")
+        p.kv("Commands", result.commands or "(header absent)")
+        p.kv("Version selected by tool", result.selected_version or "none in common")
+        unsupported = [v for v in result.versions if v not in SUPPORTED_PROTOCOL_VERSIONS]
+        p.kv("Versions not implemented here", unsupported or None)
+        p.line("  ! An OPTIONS response does not prove that authentication or mailbox access succeeded.")
+        p.put(
+            "options",
+            {
+                "http": exchange_summary(ex),
+                "versions": result.versions,
+                "commands": result.commands,
+                "server_version": result.server_version,
+                "selected_version": result.selected_version,
+            },
+        )
+        if ex.status_code == 200 and result.selected_version and rt.settings.protocol_version == "auto":
+            rt.state.protocol_version = result.selected_version
+        return 0 if ex.status_code == 200 else (4 if ex.status_code in (401, 403) else 5)
+    finally:
+        rt.save_state()
+        rt.close()
+
+
+def cmd_auth(args: argparse.Namespace, p: Printer) -> int:
+    rt = build_runtime(args, need_auth=True)
+    verdict: dict[str, Any] = {}
+    try:
+        anon = rt.client.options(authenticate=False, label="auth-anonymous-options")
+        from .auth import parse_www_authenticate
+
+        p.heading("1. Anonymous OPTIONS")
+        print_exchange(p, anon.exchange, show_headers=args.verbose > 0)
+        schemes = parse_www_authenticate(anon.exchange.headers_all("WWW-Authenticate"))
+        p.kv("Offered auth schemes", schemes or None)
+        verdict["anonymous_http_status"] = anon.exchange.status_code
+        verdict["offered_schemes"] = schemes
+        if (
+            rt.settings.auth not in ("none", "bearer")
+            and schemes
+            and rt.settings.auth.lower() not in (s.lower() for s in schemes)
+        ):
+            p.line(f"  ! Server did not offer '{rt.settings.auth}' in WWW-Authenticate (offered: {', '.join(schemes)})")
+
+        authd = rt.client.options(authenticate=True, label="auth-authenticated-options")
+        p.heading(
+            f"2. Authenticated OPTIONS (auth: {rt.settings.auth}"
+            + (", client certificate" if rt.client_cert else "")
+            + ")"
+        )
+        print_exchange(p, authd.exchange, show_headers=args.verbose > 0)
+        code = authd.exchange.status_code
+        verdict["authenticated_http_status"] = code
+        if code == 200:
+            msg = "HTTP authentication accepted by the ActiveSync endpoint (OPTIONS 200)."
+        elif code == 401:
+            msg = "Authentication rejected (HTTP 401): wrong credentials, method not enabled, or account locked."
+        elif code == 403:
+            msg = "HTTP 403: authenticated but forbidden (user not enabled for ActiveSync or access rule)."
+        else:
+            msg = f"HTTP {code}: {HTTP_STATUS_MEANINGS.get(code or 0, '')}"
+        p.kv("Result", msg)
+        verdict["http_auth"] = msg
+        if authd.selected_version and rt.settings.protocol_version == "auto" and code == 200:
+            rt.state.protocol_version = authd.selected_version
+
+        if args.mailbox_check:
+            if code != 200:
+                p.line("  ! Skipping mailbox check because authentication did not succeed.")
+            else:
+                _device_notice(rt, p)
+                p.heading("3. Mailbox check (FolderSync SyncKey 0)")
+                res = rt.client.command("FolderSync", folders_cmd.build("0"), label="auth-foldersync")
+                _show(p, args, res, "foldersync")
+                if res.ok:
+                    parsed = folders_cmd.parse(res.response_root)
+                    folders_cmd.apply(rt.state, parsed, initial=True)
+                    mb = f"Mailbox access confirmed: FolderSync Status 1, {len(parsed.added)} folders."
+                elif res.needs_provisioning:
+                    mb = (
+                        "Authenticated and mailbox reachable, but the server requires provisioning "
+                        f"(EAS Status {res.top_status()}). Run 'provision'."
+                    )
+                else:
+                    mb = f"Mailbox access NOT confirmed (outcome {res.outcome})."
+                p.kv("Mailbox", mb)
+                verdict["mailbox"] = mb
+        else:
+            p.line("  ! Use --mailbox-check to verify mailbox access (OPTIONS alone does not prove it).")
+        p.put("auth", verdict)
+        return 0 if code == 200 else 4
+    finally:
+        rt.save_state()
+        rt.close()
+
+
+def cmd_provision(args: argparse.Namespace, p: Printer) -> int:
+    rt = build_runtime(args)
+    try:
+        _device_notice(rt, p)
+        version = rt.client.protocol_version()
+        info = {
+            "Model": rt.settings.device_model,
+            "FriendlyName": "EAS Inspector test client",
+            "OS": rt.settings.device_os,
+            "UserAgent": rt.settings.user_agent,
+        }
+        p.heading(f"Provision phase 1: request policy (protocol {version})")
+        res = rt.client.command(
+            "Provision", provision.build_initial(version, info), label="provision-initial", policy_key="0"
+        )
+        _show(p, args, res, "provision-initial")
+        parsed = provision.parse_response(res.response_root)
+        if parsed.remote_wipe or parsed.account_only_remote_wipe:
+            p.line("  !!! The server issued a REMOTE WIPE directive for this DeviceId.")
+            p.line("  !!! EAS Inspector does not acknowledge wipe directives. Stop and contact the administrator.")
+            p.put("remote_wipe_directive", True)
+            return 6
+        if not res.ok or not parsed.policies:
+            p.line("  ! No policy was returned.")
+            return 6 if res.outcome != "success" else 0
+        pol = parsed.policies[0]
+        if pol.policy_type != provision.POLICY_TYPE_WBXML:
+            p.line(f"  ! Ignoring policy of unsupported type {pol.policy_type!r} ([MS-ASPROV] 3.1.5.1.1)")
+            return 6
+        assessments = provision.assess_policy(pol.settings)
+        p.heading("Policy assessment (what this client can truthfully claim)")
+        p.table(
+            ["Setting", "Value", "Assessment", "Reason"],
+            [
+                [a.name, a.value if not isinstance(a.value, list) else f"{len(a.value)} entries", a.verdict, a.reason]
+                for a in assessments
+            ],
+        )
+        unmet = [a for a in assessments if a.verdict == provision.UNMET]
+        ack_status = provision.honest_ack_status(assessments)
+        p.kv("Policy status", pol.status)
+        p.kv("Unmet requirements", len(unmet))
+        p.kv(
+            "Acknowledgement status",
+            f"{ack_status} ("
+            + ("success: no unmet requirements" if ack_status == 1 else "client did not apply the policy")
+            + ")",
+        )
+        p.put(
+            "policy",
+            {
+                "type": pol.policy_type,
+                "status": pol.status,
+                "settings": pol.settings,
+                "assessment": [a.__dict__ for a in assessments],
+                "honest_ack_status": ack_status,
+            },
+        )
+        if unmet:
+            p.line("  ! This client cannot meet the policy requirements listed as 'unmet'.")
+            p.line("  ! It will NOT report compliance. A server that enforces the policy will deny further commands")
+            p.line("  !   (e.g. Status 142/139/141) - that outcome is itself an assessment result.")
+        if not args.acknowledge:
+            p.line("  Policy retrieved only (phase 1). Use --acknowledge to send the acknowledgement (phase 2).")
+            return 0
+        if not pol.policy_key:
+            p.line("  ! No temporary PolicyKey in the response; cannot acknowledge.")
+            return 6
+        p.heading(f"Provision phase 2: acknowledgement with Status {ack_status}")
+        ack = rt.client.command(
+            "Provision",
+            provision.build_acknowledgement(pol.policy_key, ack_status),
+            label="provision-ack",
+            policy_key=pol.policy_key,
+        )
+        _show(p, args, ack, "provision-ack")
+        ack_parsed = provision.parse_response(ack.response_root)
+        final = ack_parsed.policies[0] if ack_parsed.policies else None
+        if ack.ok and final and final.policy_key:
+            rt.state.policy_key = final.policy_key
+            rt.state.policy_acknowledged_status = ack_status
+            p.kv("Final PolicyKey stored", "yes")
+            return 0
+        p.kv("Final PolicyKey", "not issued")
+        return 6
+    finally:
+        rt.save_state()
+        rt.close()
+
+
+def _rc(res: CommandResult) -> int:
+    """Exit code for a command result: 0 ok, 4 HTTP auth failure, 6 EAS failure, 5 other HTTP failure."""
+    if res.ok:
+        return 0
+    if res.http_status in (401, 403):
+        return 4
+    return 6 if res.outcome == "eas-error" else 5
+
+
+def cmd_folders(args: argparse.Namespace, p: Printer) -> int:
+    rt = build_runtime(args)
+    try:
+        _device_notice(rt, p)
+        key = "0" if args.reset else rt.state.folder_sync_key
+        res = rt.client.command("FolderSync", folders_cmd.build(key), label="foldersync")
+        p.heading(f"FolderSync (SyncKey {key})")
+        _show(p, args, res, "foldersync")
+        if not res.ok:
+            return _rc(res)
+        parsed = folders_cmd.parse(res.response_root)
+        folders_cmd.apply(rt.state, parsed, initial=key == "0")
+        p.kv("Changes", f"{len(parsed.added)} added, {len(parsed.updated)} updated, {len(parsed.deleted)} deleted")
+        rows = [
+            [f.server_id, f.parent_id, f.display_name, f"{f.type} {folders_cmd.FOLDER_TYPES.get(f.type, '')}"]
+            for f in sorted(rt.state.folders.values(), key=lambda f: (f.type, f.display_name))
+        ]
+        p.heading("Folders (stored state)")
+        p.table(["ServerId", "ParentId", "DisplayName", "Type"], rows)
+        p.put("folders", [f.__dict__ for f in rt.state.folders.values()])
+        return 0
+    finally:
+        rt.save_state()
+        rt.close()
+
+
+def cmd_sync(args: argparse.Namespace, p: Printer) -> int:
+    rt = build_runtime(args)
+    try:
+        if not 1 <= args.pages <= 20:
+            raise UsageError("--pages must be between 1 and 20")
+        _device_notice(rt, p)
+        cid, eas_class = _resolve_collection(rt, args)
+        col = rt.state.collection(cid)
+        version = rt.client.protocol_version()
+        if args.reset or col.sync_key == "0":
+            p.heading(f"Sync prime (CollectionId {cid}, SyncKey 0)")
+            res = rt.client.command("Sync", sync_cmd.build_initial(cid), label="sync-initial")
+            _show(p, args, res, "sync-initial")
+            cols = sync_cmd.parse(res.response_root)
+            if not res.ok or not cols or not cols[0].sync_key:
+                return 6
+            col.sync_key = cols[0].sync_key
+            col.eas_class = eas_class
+        items_all: list[dict[str, Any]] = []
+        for page in range(1, args.pages + 1):
+            req = sync_cmd.build_get_changes(
+                cid,
+                col.sync_key,
+                window_size=args.window_size,
+                filter_type=args.filter_type,
+                body_type=args.body_type,
+                truncation_size=args.truncation,
+                eas_class=eas_class,
+                version=version,
+            )
+            p.heading(f"Sync GetChanges page {page} (CollectionId {cid}, SyncKey {col.sync_key})")
+            res = rt.client.command("Sync", req, label=f"sync-page{page}")
+            _show(p, args, res, f"sync-page{page}")
+            if not res.ok:
+                if any(s.value == 3 for s in res.statuses):
+                    col.sync_key = "0"
+                    p.line("  ! Invalid SyncKey: stored key reset to 0; re-run to re-prime.")
+                return _rc(res)
+            cols = sync_cmd.parse(res.response_root)
+            if not cols:
+                p.line("  No changes (empty Sync response).")
+                break
+            c = cols[0]
+            if c.sync_key:
+                col.sync_key = c.sync_key
+            col.last_status = c.status
+            rows = []
+            for it in c.items:
+                subj = it.fields.get("Subject") or it.fields.get("FileAs") or ""
+                sender = it.fields.get("From", "")
+                rows.append(
+                    [
+                        it.action,
+                        it.server_id,
+                        subj if args.unmask else _redact_short(subj),
+                        sender if args.unmask else _redact_short(sender),
+                        it.fields.get("DateReceived", ""),
+                        it.body_size if it.body_size is not None else "",
+                    ]
+                )
+                d: dict[str, Any] = {
+                    "action": it.action,
+                    "server_id": it.server_id,
+                    "body_size": it.body_size,
+                    "date_received": it.fields.get("DateReceived"),
+                }
+                if args.unmask:
+                    d["fields"] = it.fields
+                if args.show_body:
+                    d["body"] = it.body_text
+                items_all.append(d)
+            p.table(["Action", "ServerId", "Subject", "From", "DateReceived", "BodySize"], rows)
+            if args.show_body:
+                for it in c.items:
+                    if it.body_text:
+                        p.line(f"  --- body of {it.server_id} (truncated: {it.body_truncated}) ---")
+                        p.line(it.body_text[:2000])
+            if not c.more_available:
+                break
+            p.line("  MoreAvailable: yes")
+        p.put("items", items_all)
+        return 0
+    finally:
+        rt.save_state()
+        rt.close()
+
+
+def _redact_short(text: str) -> str:
+    if not text:
+        return ""
+    from .masking import token
+
+    return token(text)
+
+
+def cmd_estimate(args: argparse.Namespace, p: Printer) -> int:
+    rt = build_runtime(args)
+    try:
+        _device_notice(rt, p)
+        cid, eas_class = _resolve_collection(rt, args)
+        col = rt.state.collection(cid)
+        if col.sync_key == "0":
+            raise UsageError(
+                "GetItemEstimate needs a primed sync state for this collection",
+                hint="Run 'eas-inspector sync' for the folder first (MS-ASCMD: Status 3 'not primed').",
+            )
+        version = rt.client.protocol_version()
+        req = misc.build_estimate(cid, col.sync_key, version=version, eas_class=eas_class, filter_type=args.filter_type)
+        res = rt.client.command("GetItemEstimate", req, label="getitemestimate")
+        p.heading(f"GetItemEstimate (CollectionId {cid})")
+        _show(p, args, res, "estimate")
+        for e in misc.parse_estimate(res.response_root):
+            p.kv(f"Estimate for {e.collection_id}", e.estimate)
+        p.put("estimates", [e.__dict__ for e in misc.parse_estimate(res.response_root)])
+        return 0 if res.ok else 6
+    finally:
+        rt.save_state()
+        rt.close()
+
+
+def cmd_settings(args: argparse.Namespace, p: Printer) -> int:
+    rt = build_runtime(args)
+    try:
+        _device_notice(rt, p)
+        rc = 0
+        res = rt.client.command("Settings", misc.build_settings_get_user_information(), label="settings-userinfo")
+        p.heading("Settings UserInformation Get")
+        _show(p, args, res, "settings")
+        parsed = misc.parse_settings(res.response_root)
+        _print_sections(p, parsed, args.unmask)
+        rc = rc or (0 if res.ok else 6)
+        if args.oof:
+            res = rt.client.command("Settings", misc.build_settings_get_oof(), label="settings-oof")
+            p.heading("Settings Oof Get")
+            _show(p, args, res, "settings-oof")
+            _print_sections(p, misc.parse_settings(res.response_root), args.unmask)
+            rc = rc or (0 if res.ok else 6)
+        if args.set_device_info:
+            info = {
+                "Model": rt.settings.device_model,
+                "FriendlyName": "EAS Inspector test client",
+                "OS": rt.settings.device_os,
+                "UserAgent": rt.settings.user_agent,
+            }
+            if not _confirm(args, f"send Settings DeviceInformation Set for DeviceId {rt.state.device_id}"):
+                raise SafetyError("Settings Set not confirmed", hint="Use --confirm.")
+            res = rt.client.command(
+                "Settings",
+                misc.build_settings_set_device_information(info),
+                label="settings-deviceinfo-set",
+                confirmed=True,
+            )
+            p.heading("Settings DeviceInformation Set")
+            _show(p, args, res, "settings-set")
+            rc = rc or (0 if res.ok else 6)
+        return rc
+    finally:
+        rt.save_state()
+        rt.close()
+
+
+def _print_sections(p: Printer, parsed: misc.SettingsResult, unmask: bool) -> None:
+    from .masking import token
+
+    p.kv("Settings Status", parsed.status)
+    for name, values in parsed.sections.items():
+        p.line(f"  [{name}]")
+        for k, v in values.items():
+            if not unmask and k in ("SMTPAddress", "PrimarySmtpAddress", "UserDisplayName", "AccountName"):
+                v = [token(x) for x in v] if isinstance(v, list) else token(str(v))
+            p.kv(k, v, indent=4)
+
+
+def cmd_fetch(args: argparse.Namespace, p: Printer) -> int:
+    rt = build_runtime(args)
+    try:
+        _device_notice(rt, p)
+        cid, _ = _resolve_collection(rt, args)
+        req = misc.build_fetch(cid, args.server_id, body_type=args.body_type, truncation_size=args.truncation)
+        res = rt.client.command("ItemOperations", req, label="itemoperations-fetch")
+        p.heading(f"ItemOperations Fetch (CollectionId {cid}, ServerId {args.server_id})")
+        _show(p, args, res, "fetch")
+        _, fetched = misc.parse_fetch(res.response_root)
+        for f in fetched:
+            p.kv("Fetch status", f.status)
+            p.kv("Body size", f.body_size)
+            if args.show_body and f.body_text:
+                p.line("  --- body (truncated to 2000 chars) ---")
+                p.line(f.body_text[:2000])
+        return 0 if res.ok else 6
+    finally:
+        rt.save_state()
+        rt.close()
+
+
+def cmd_send_mail(args: argparse.Namespace, p: Printer) -> int:
+    body = Path(args.body_file).read_text(encoding="utf-8") if args.body_file else args.body
+    mime = sendmail.build_mime(to=args.to, subject=args.subject, body=body)
+    rt = build_runtime(args)
+    try:
+        version = rt.client.protocol_version()
+        req = sendmail.build(mime, version=version, save_in_sent=not args.no_save_in_sent)
+        what = f"send ONE e-mail to {', '.join(args.to)} (subject {args.subject!r}) from {rt.settings.username}"
+        if not _confirm(args, what):
+            raise SafetyError("SendMail not confirmed", hint="Use --confirm to send non-interactively.")
+        _device_notice(rt, p)
+        res = rt.client.command("SendMail", req, label="sendmail", confirmed=True)
+        p.heading("SendMail")
+        _show(p, args, res, "sendmail")
+        if res.ok:
+            p.kv("Result", "Accepted by the server (empty response). Delivery is not verified by this tool.")
+        return 0 if res.ok else 6
+    finally:
+        rt.save_state()
+        rt.close()
+
+
+def cmd_request(args: argparse.Namespace, p: Printer) -> int:
+    root = None
+    if args.xml:
+        root = parse_xml(_read_input(args.xml))
+    elif args.wbxml:
+        root = decode(_read_input(args.wbxml)).root
+    verdict = classify(args.cmd, root)
+    confirmed = False
+    if verdict.level == CONFIRM:
+        confirmed = _confirm(args, f"send {args.cmd}: " + "; ".join(verdict.reasons))
+    params: dict[str, str | bytes] = {}
+    for item in args.param:
+        if "=" not in item:
+            raise UsageError(f"--param expects NAME=VALUE, got {item!r}")
+        k, v = item.split("=", 1)
+        params[k] = v
+    rt = build_runtime(args)
+    try:
+        _device_notice(rt, p)
+        res = rt.client.command(args.cmd, root, label=f"request-{args.cmd}", parameters=params, confirmed=confirmed)
+        p.heading(f"{args.cmd} (hand-crafted)")
+        args.show_xml = True if not p.json_mode else args.show_xml
+        _show(p, args, res, "request")
+        if args.save_response:
+            _write_output(args.save_response, res.exchange.response_body)
+            p.kv("Raw response saved to", args.save_response)
+        return _rc(res)
+    finally:
+        rt.save_state()
+        rt.close()
+
+
+# ---------------------------------------------------------------------------
+# offline commands
+# ---------------------------------------------------------------------------
+
+
+def cmd_encode(args: argparse.Namespace, p: Printer) -> int:
+    root = parse_xml(_read_input(args.input))
+    blob = encode(root)
+    if args.output:
+        _write_output(args.output, blob)
+        p.line(f"Wrote {len(blob)} bytes of WBXML to {args.output}")
+    if not args.output or args.hex:
+        p.line(hexdump(blob))
+    return 0
+
+
+def cmd_decode(args: argparse.Namespace, p: Printer) -> int:
+    data = _read_input(args.input)
+    if args.from_hex:
+        text = data.decode("ascii", "replace")
+        cleaned = "".join(ch for ch in text if ch in "0123456789abcdefABCDEF")
+        if len(cleaned) % 2:
+            raise UsageError("Hex input has an odd number of digits")
+        data = bytes.fromhex(cleaned)
+    if args.hex:
+        p.line(hexdump(data))
+        p.line()
+    result = decode(data, strict=not args.lenient, trace=args.annotate)
+    for w in result.warnings:
+        print(f"warning: {w}", file=sys.stderr)
+    if args.annotate:
+        p.line(annotated(result.trace))
+        p.line()
+    xml = to_xml(result.root)
+    if args.output:
+        _write_output(args.output, xml)
+        p.line(f"Wrote XML to {args.output}")
+    else:
+        p.line(xml.rstrip())
+    if args.status:
+        for s in analyze(result.root):
+            p.line(f"[{'ok ' if s.ok else 'ERR'}] {s.path} = {s.raw}  {s.name + ' - ' if s.name else ''}{s.meaning}")
+    return 0
+
+
+def cmd_inspect(args: argparse.Namespace, p: Printer) -> int:
+    from .httpmsg import load_capture
+    from .masking import mask_headers, mask_xml
+    from .query import parse_query
+
+    data = _read_input(args.input)
+    if data[:1] == b"\x03" and data[2:3] == b"\x6a":
+        result = decode(data)
+        root = result.root if args.unmask else mask_xml(result.root)
+        p.heading(f"WBXML document {args.input}")
+        p.line(to_xml(root).rstrip())
+        for s in analyze(result.root):
+            p.line(f"  [{'ok ' if s.ok else 'ERR'}] {s.path} = {s.raw}  {s.name + ' - ' if s.name else ''}{s.meaning}")
+        p.put("xml", to_xml(root))
+        return 0
+    items = load_capture(data, args.input)
+    out: list[dict[str, Any]] = []
+    for item in items:
+        entry: dict[str, Any] = {"source": item.source, "url": item.url}
+        p.heading(f"{item.source}" + (f"  {item.url}" if item.url else ""))
+        command = None
+        if item.request:
+            r = item.request
+            p.line(f"  Request: {r.method} {r.target}")
+            entry["request"] = {"method": r.method, "target": r.target, "headers": mask_headers(r.headers)}
+            if r.query:
+                try:
+                    q = parse_query(r.query)
+                    command = q.command
+                    p.kv("Query format", q.encoding, 4)
+                    p.kv("Cmd", q.command, 4)
+                    p.kv("User", q.user, 4)
+                    p.kv("DeviceId", q.device_id, 4)
+                    p.kv("DeviceType", q.device_type, 4)
+                    p.kv("Protocol version", q.protocol_version or r.header("MS-ASProtocolVersion"), 4)
+                    p.kv("PolicyKey", q.policy_key if q.policy_key is not None else r.header("X-MS-PolicyKey"), 4)
+                    p.kv(
+                        "Parameters",
+                        {k: (v.hex() if isinstance(v, bytes) else v) for k, v in q.parameters.items()} or None,
+                        4,
+                    )
+                    entry["query"] = {
+                        "format": q.encoding,
+                        "command": q.command,
+                        "device_id": q.device_id,
+                        "device_type": q.device_type,
+                        "protocol_version": q.protocol_version,
+                    }
+                except EASInspectorError as exc:
+                    p.line(f"    ! query not parsed: {exc}")
+            for k, v in mask_headers(r.headers):
+                if p.verbose:
+                    p.line(f"    {k}: {v}")
+            _inspect_body(p, r.body, r.header("Content-Type"), args.unmask, entry, "request", command)
+        if item.response:
+            r = item.response
+            meaning = HTTP_STATUS_MEANINGS.get(r.status_code or 0, "")
+            p.line(f"  Response: {r.start_line}" + (f"  ({meaning})" if meaning else ""))
+            for h in (
+                "MS-ASProtocolVersions",
+                "MS-ASProtocolCommands",
+                "MS-Server-ActiveSync",
+                "X-MS-RP",
+                "X-MS-Location",
+                "X-MS-ASThrottle",
+                "WWW-Authenticate",
+            ):
+                if r.header(h):
+                    p.kv(h, dict(mask_headers([(h, r.header(h) or "")]))[h], 4)
+            entry["response"] = {"status": r.status_code, "headers": mask_headers(r.headers)}
+            _inspect_body(p, r.body, r.header("Content-Type"), args.unmask, entry, "response", command)
+        out.append(entry)
+    p.put("items", out)
+    return 0
+
+
+def _inspect_body(
+    p: Printer, body: bytes, ctype: str | None, unmask: bool, entry: dict[str, Any], which: str, command: str | None
+) -> None:
+    from .masking import mask_xml
+
+    if not body:
+        p.line(f"    ({which} body empty)")
+        return
+    if body[:1] != b"\x03":
+        p.line(f"    {which} body: {len(body)} bytes, Content-Type {ctype or '-'} (not WBXML)")
+        return
+    try:
+        res = decode(body)
+    except EASInspectorError as exc:
+        p.line(f"    ! {which} WBXML decode error: {exc}")
+        entry[f"{which}_error"] = str(exc)
+        return
+    root = res.root if unmask else mask_xml(res.root)
+    p.line(f"    --- {which} XML ({'unmasked' if unmask else 'masked'}) ---")
+    p.line(to_xml(root, declaration=False).rstrip())
+    entry[f"{which}_xml"] = to_xml(root)
+    if which == "response":
+        findings = analyze(res.root)
+        for s in findings:
+            p.line(
+                f"    [{'ok ' if s.ok else 'ERR'}] {s.path} = {s.raw}  {s.name + ' - ' if s.name else ''}{s.meaning}"
+            )
+        entry["eas_statuses"] = [s.as_dict() for s in findings]
+        if res.root.tag == "{Provision}Provision":
+            parsed = provision.parse_response(res.root)
+            for pol in parsed.policies:
+                if pol.settings:
+                    unmet = [a for a in provision.assess_policy(pol.settings) if a.verdict == provision.UNMET]
+                    p.line(f"    Policy: {len(pol.settings)} settings, {len(unmet)} not satisfiable by EAS Inspector")
+    elif command:
+        v = classify(command, res.root)
+        p.line(
+            f"    Safety classification of this request: {v.level}"
+            + (f" ({'; '.join(v.reasons)})" if v.reasons else "")
+        )
+
+
+def cmd_codepages(args: argparse.Namespace, p: Printer) -> int:
+    if args.namespace:
+        page = page_for_namespace(args.namespace)
+        if page is None:
+            raise UsageError(f"Unknown namespace {args.namespace!r}")
+        p.heading(f"Code page {page.number}: {page.namespace}")
+        p.table(
+            ["Token", "Tag", "Protocol versions"],
+            [[f"0x{t:02X}", tag.name, tag.versions] for t, tag in sorted(page.by_token.items())],
+        )
+        p.put(
+            "codepage",
+            {
+                "number": page.number,
+                "namespace": page.namespace,
+                "tokens": {f"0x{t:02X}": tag.name for t, tag in page.by_token.items()},
+            },
+        )
+    else:
+        p.table(
+            ["Page", "Namespace", "Tags"],
+            [[n, cp.namespace, len(cp.by_token)] for n, cp in sorted(PAGES_BY_NUMBER.items())],
+        )
+        p.line("\nSource: [MS-ASWBXML] section 2.1.2.1. Code page 3 (AirNotify) is no longer in use.")
+        p.put("codepages", {n: cp.namespace for n, cp in PAGES_BY_NUMBER.items()})
+    return 0
+
+
+def cmd_cert_info(args: argparse.Namespace, p: Printer) -> int:
+    from .config import Settings
+    from .credentials import SecretSources
+
+    s = Settings(client_cert=args.client_cert, client_key=args.client_key)
+    cert = load_cert(s, SecretSources(cert_password_file=args.cert_password_file, interactive=not args.no_prompt))
+    assert cert is not None
+    info = cert.info
+    p.heading(f"Client certificate ({cert.source})")
+    for k, v in info.as_dict().items():
+        p.kv(k, v)
+    p.kv("chain certificates", len(cert.chain))
+    for w in cert.warnings():
+        p.line(f"  ! {w}")
+    # Make sure OpenSSL accepts the pair as well.
+    make_ssl_context(client_cert=cert)
+    p.kv("OpenSSL load test", "ok (certificate and key loaded into an SSLContext)")
+    p.put("certificate", info.as_dict())
+    return 0
+
+
+def cmd_state(args: argparse.Namespace, p: Printer) -> int:
+    s = settings_from_args(args)
+    store = StateStore(s.state_dir)
+    if args.action == "list":
+        rows = [
+            [
+                st.endpoint,
+                st.username,
+                st.device_id,
+                st.protocol_version or "",
+                "yes" if st.policy_key else "no",
+                len(st.folders),
+            ]
+            for st in store.list()
+        ]
+        p.heading(f"State directory {store.directory}")
+        p.table(["Endpoint", "User", "DeviceId", "Version", "PolicyKey", "Folders"], rows)
+        return 0
+    if not s.url:
+        raise UsageError("--url (and --username) are required for show/reset")
+    if args.action == "show":
+        st = store.load(s.url, s.username or "", s.device_id, s.device_type)
+        data = st.to_json()
+        if data.get("policy_key"):
+            data["policy_key"] = "[present]"
+        import json
+
+        p.line(json.dumps(data, indent=2))
+        return 0
+    removed = store.reset(s.url, s.username or "", s.device_id)
+    p.line("State removed." if removed else "No state stored for this target.")
+    return 0
+
+
+COMMANDS: dict[str, Callable[[argparse.Namespace, Printer], int]] = {
+    "connect": cmd_connect,
+    "options": cmd_options,
+    "auth": cmd_auth,
+    "provision": cmd_provision,
+    "folders": cmd_folders,
+    "sync": cmd_sync,
+    "estimate": cmd_estimate,
+    "settings": cmd_settings,
+    "fetch": cmd_fetch,
+    "send-mail": cmd_send_mail,
+    "request": cmd_request,
+    "encode": cmd_encode,
+    "decode": cmd_decode,
+    "inspect": cmd_inspect,
+    "codepages": cmd_codepages,
+    "cert-info": cmd_cert_info,
+    "state": cmd_state,
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not args.command:
+        parser.print_help()
+        return 2
+    p = Printer(json_mode=getattr(args, "json", False), verbose=getattr(args, "verbose", 0))
+    for attr in ("show_xml", "show_wbxml", "unmask"):
+        if not hasattr(args, attr):
+            setattr(args, attr, False)
+    try:
+        rc = COMMANDS[args.command](args, p)
+        p.flush_json()
+        return rc
+    except EASInspectorError as exc:
+        p.put("error", {"category": exc.category.value, "message": exc.message, "hint": exc.hint})
+        p.flush_json()
+        print(f"error [{exc.category.value}]: {exc.message}", file=sys.stderr)
+        if exc.hint:
+            print(f"hint: {exc.hint}", file=sys.stderr)
+        return EXIT_CODES.get(exc.category, 1)
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return 130

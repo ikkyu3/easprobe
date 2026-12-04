@@ -1,0 +1,407 @@
+"""End-to-end CLI tests against the local mock EAS server (tests/mock_eas.py).
+
+These tests exercise the real transport, TLS, authentication, WBXML and state
+code paths, but the *server* is a minimal mock written for this project. A pass
+here does NOT mean the tool has been verified against Microsoft Exchange; see
+tests/integration/test_live_exchange.py for the opt-in real-server test.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import pytest
+
+from conftest import base_args
+from eas_inspector.cli import main
+from eas_inspector.wbxml import decode
+from mock_eas import PKI, MockConfig, MockServer
+from proxy_server import ConnectProxy
+
+
+def run(capsys: pytest.CaptureFixture[str], argv: list[str]) -> tuple[int, str, str]:
+    rc = main(argv)
+    out, err = capsys.readouterr()
+    return rc, out, err
+
+
+def run_json(capsys: pytest.CaptureFixture[str], argv: list[str]) -> tuple[int, dict[str, Any]]:
+    rc, out, _err = run(capsys, [*argv, "--json"])
+    return rc, json.loads(out)
+
+
+def posts(srv: MockServer, cmd: str | None = None) -> list[dict[str, Any]]:
+    return [r for r in srv.mock.requests if r["method"] == "POST" and (cmd is None or f"Cmd={cmd}" in r["path"])]
+
+
+# --- connection / OPTIONS / auth -----------------------------------------------------
+
+
+def test_connect_reports_tls_and_unauthenticated_options(capsys, mock_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    rc, data = run_json(capsys, ["connect", *base_args(mock_server, pki, tmp_path)])
+    assert rc == 0
+    tls = data["tls"]
+    assert tls["tls_version"] in ("TLSv1.2", "TLSv1.3")
+    assert tls["verified"] is True
+    assert tls["client_cert_requested"] == "no"
+    assert tls["server_certificate"]["subject"] == "CN=localhost"
+    assert data["http"]["http_status"] == 401
+    assert "Basic" in data["auth_schemes"]
+    assert all(r["headers"].get("Authorization") is None for r in mock_server.mock.requests)
+
+
+def test_options_lists_versions_and_warns(capsys, mock_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    rc, out, _ = run(capsys, ["options", *base_args(mock_server, pki, tmp_path)])
+    assert rc == 0
+    assert "14.0, 14.1, 16.0, 16.1" in out
+    assert "does not prove" in out
+
+
+def test_wrong_password_is_auth_failure(capsys, mock_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    args = base_args(mock_server, pki, tmp_path, password="wrong")
+    rc, out, _ = run(capsys, ["auth", *args])
+    assert rc == 4
+    assert "401" in out
+    rc, _, err = run(capsys, ["folders", *args])
+    assert rc == 4 and "authentication" in err
+    # Exactly one authenticated attempt per run: no password guessing/retry loops.
+    auth_attempts = [r for r in mock_server.mock.requests if r["headers"].get("Authorization")]
+    assert len(auth_attempts) == 2
+
+
+def test_password_never_in_output(capsys, mock_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    ev = tmp_path / "ev"
+    args = base_args(mock_server, pki, tmp_path, "-vv", "--show-xml", "--evidence-dir", str(ev))
+    rc, out, err = run(capsys, ["auth", "--mailbox-check", *args])
+    assert rc == 0
+    for blob in (out, err, *(p.read_text("latin-1") for p in ev.rglob("*") if p.is_file())):
+        assert "Passw0rd!" not in blob
+        assert "dGVzdHVzZXI6UGFzc3cwcmQh" not in blob  # base64("testuser:Passw0rd!")
+    for p in (tmp_path / "state").rglob("*.json"):
+        assert "Passw0rd!" not in p.read_text()
+
+
+def test_ntlm_authentication(capsys, pki, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    pytest.importorskip("spnego")
+    users = tmp_path / "ntlm-users"
+    users.write_text("LAB:testuser:Passw0rd!\n")
+    monkeypatch.setenv("NTLM_USER_FILE", str(users))
+    with MockServer(MockConfig(auth="ntlm"), pki) as srv:
+        args = base_args(srv, pki, tmp_path, "--auth", "ntlm", "--domain", "LAB")
+        rc, out, _ = run(capsys, ["auth", *args])
+        assert rc == 0, out
+        assert "NTLM" in out
+        bad = base_args(srv, pki, tmp_path, "--auth", "ntlm", "--domain", "LAB", password="nope")
+        rc, _, _ = run(capsys, ["auth", *bad])
+        assert rc == 4
+
+
+# --- provisioning ----------------------------------------------------------------------
+
+
+def test_provision_phase1_only_by_default(capsys, mock_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    rc, data = run_json(capsys, ["provision", *base_args(mock_server, pki, tmp_path)])
+    assert rc == 0
+    assert data["policy"]["honest_ack_status"] == 1
+    assert len(posts(mock_server, "Provision")) == 1
+
+
+def test_full_flow_with_persisted_state(capsys, mock_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    args = base_args(mock_server, pki, tmp_path)
+    assert run(capsys, ["provision", "--acknowledge", *args])[0] == 0
+    prov = posts(mock_server, "Provision")
+    assert len(prov) == 2
+    initial = decode(prov[0]["body"]).root
+    assert initial.find("{Settings}DeviceInformation") is not None  # 16.1 negotiated
+    assert prov[0]["headers"]["X-MS-PolicyKey"] == "0"
+    ack = decode(prov[1]["body"]).root
+    assert ack.findtext("{Provision}Policies/{Provision}Policy/{Provision}Status") == "1"
+
+    rc, data = run_json(capsys, ["folders", *args])
+    assert rc == 0
+    assert {f["display_name"] for f in data["folders"]} == {"Inbox", "Sent Items", "Calendar"}
+    assert posts(mock_server, "FolderSync")[-1]["headers"]["X-MS-PolicyKey"] == "2222222222"
+
+    rc, out, _ = run(capsys, ["sync", "--folder", "Inbox", *args])
+    assert rc == 0
+    assert "Confidential subject" not in out and "[REDACTED:pii:" in out  # masked by default
+    assert run(capsys, ["estimate", "--folder", "Inbox", *args])[0] == 0
+    rc, out, _ = run(capsys, ["settings", *args])
+    assert rc == 0 and "testuser@example.test" not in out
+    assert run(capsys, ["fetch", "--folder", "Inbox", "--server-id", "1:1", *args])[0] == 0
+
+    # Device identity is stable across runs and is a generated test identifier.
+    dev_ids = {r["path"].split("DeviceId=")[1].split("&")[0] for r in posts(mock_server)}
+    assert len(dev_ids) == 1 and next(iter(dev_ids)).startswith("EASI")
+
+    rc, out, _ = run(capsys, ["state", "list", "--state-dir", str(tmp_path / "state")])
+    assert rc == 0 and mock_server.url in out
+
+
+def test_provision_non_compliant_policy_is_not_falsely_acknowledged(capsys, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    cfg = MockConfig(
+        policy={"DevicePasswordEnabled": "1", "MinDevicePasswordLength": "6", "RequireDeviceEncryption": "1"}
+    )
+    with MockServer(cfg, pki) as srv:
+        rc, data = run_json(capsys, ["provision", "--acknowledge", *base_args(srv, pki, tmp_path)])
+        assert rc == 6
+        assert data["policy"]["honest_ack_status"] == 3
+        prov = posts(srv, "Provision")
+        assert len(prov) == 2
+        ack = decode(prov[1]["body"]).root
+        assert ack.findtext("{Provision}Policies/{Provision}Policy/{Provision}Status") == "3"
+        # Never claims success / third-party compliance.
+        assert all(
+            decode(r["body"]).root.findtext("{Provision}Policies/{Provision}Policy/{Provision}Status") in (None, "3")
+            for r in prov
+        )
+        rc, _, _ = run(capsys, ["folders", *base_args(srv, pki, tmp_path)])
+        assert rc == 6  # still not provisioned -> EAS 142 reported
+
+
+def test_provision_14_0_omits_device_information(capsys, mock_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    args = base_args(mock_server, pki, tmp_path, "--protocol-version", "14.0")
+    assert run(capsys, ["provision", *args])[0] == 0
+    req = posts(mock_server, "Provision")[0]
+    assert req["headers"]["MS-ASProtocolVersion"] == "14.0"
+    assert decode(req["body"]).root.find("{Settings}DeviceInformation") is None
+
+
+def test_http_200_with_eas_error_is_reported_as_failure(capsys, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    with MockServer(MockConfig(status_override=110, require_provisioning=False), pki) as srv:
+        rc, data = run_json(capsys, ["folders", *base_args(srv, pki, tmp_path)])
+    assert rc == 6
+    res = data["results"][0]
+    assert res["http"]["http_status"] == 200
+    assert res["outcome"] == "eas-error"
+    assert res["eas_statuses"][0]["value"] == 110
+
+
+def test_base64_query_format(capsys, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    with MockServer(MockConfig(require_provisioning=False), pki) as srv:
+        args = base_args(srv, pki, tmp_path, "--query-format", "base64", "--protocol-version", "14.1")
+        assert run(capsys, ["folders", *args])[0] == 0
+        req = posts(srv)[0]
+        assert "Cmd=" not in req["path"]
+        assert "MS-ASProtocolVersion" not in req["headers"]
+
+
+def test_cookies_are_returned(capsys, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    with MockServer(MockConfig(set_cookie=True, require_provisioning=False), pki) as srv:
+        assert run(capsys, ["folders", *base_args(srv, pki, tmp_path)])[0] == 0
+        assert "X-MockCookie=abc123" in posts(srv)[0]["headers"].get("Cookie", "")
+
+
+# --- state-changing commands ---------------------------------------------------------------
+
+
+def test_send_mail_requires_confirmation(capsys, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    with MockServer(MockConfig(require_provisioning=False), pki) as srv:
+        args = base_args(srv, pki, tmp_path, "--protocol-version", "16.1")
+        rc, _, err = run(capsys, ["send-mail", "--to", "rcpt@example.test", *args])
+        assert rc == 8 and "confirm" in err.lower()
+        assert posts(srv) == []
+        rc, _, _ = run(capsys, ["send-mail", "--to", "rcpt@example.test", "--subject", "lab", "--confirm", *args])
+        assert rc == 0
+        assert len(srv.mock.sent_mime) == 1 and b"Subject: lab" in srv.mock.sent_mime[0]
+        rc, _, _ = run(
+            capsys, ["send-mail", *[a for i in range(6) for a in ("--to", f"r{i}@example.test")], "--confirm", *args]
+        )
+        assert rc == 2
+        assert len(srv.mock.sent_mime) == 1
+
+
+def test_raw_request_blocks_destructive_commands(capsys, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    xml = tmp_path / "del.xml"
+    xml.write_text(
+        "<Sync xmlns='AirSync'><Collections><Collection><SyncKey>1</SyncKey><CollectionId>1</CollectionId>"
+        "<Commands><Delete><ServerId>1:1</ServerId></Delete></Commands></Collection></Collections></Sync>"
+    )
+    with MockServer(MockConfig(require_provisioning=False), pki) as srv:
+        args = base_args(srv, pki, tmp_path, "--protocol-version", "16.1")
+        rc, _, err = run(capsys, ["request", "--cmd", "Sync", "--xml", str(xml), "--confirm", *args])
+        assert rc == 8 and "delet" in err.lower()
+        rc, _, _ = run(capsys, ["request", "--cmd", "MoveItems", "--empty", "--confirm", *args])
+        assert rc == 8
+        assert posts(srv) == []
+
+
+# --- safety limits -----------------------------------------------------------------------------
+
+
+def test_request_budget(capsys, mock_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    rc, _, err = run(
+        capsys, ["provision", "--acknowledge", *base_args(mock_server, pki, tmp_path, "--max-requests", "1")]
+    )
+    assert rc == 9 and "budget" in err.lower()
+    assert len(mock_server.mock.requests) == 1
+
+
+def test_read_timeout(capsys, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    with MockServer(MockConfig(slow_seconds=1.5, require_provisioning=False), pki) as srv:
+        rc, _, err = run(
+            capsys, ["folders", *base_args(srv, pki, tmp_path, "--protocol-version", "16.1", "--read-timeout", "0.3")]
+        )
+    assert rc == 3 and "timeout" in err.lower()
+
+
+def test_redirect_451_is_reported_not_followed(capsys, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    target = "https://other.example.test/Microsoft-Server-ActiveSync"
+    with MockServer(MockConfig(redirect_to=target, require_provisioning=False), pki) as srv:
+        rc, out, _ = run(capsys, ["folders", *base_args(srv, pki, tmp_path, "--protocol-version", "16.1")])
+        assert rc == 5
+        assert "451" in out and "other.example.test" in out
+        assert len(srv.mock.requests) == 1
+
+
+def test_profile_cannot_hold_password(capsys, mock_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    prof = tmp_path / "p.toml"
+    prof.write_text('password = "x"\n')
+    rc, _, err = run(capsys, ["options", "--config", str(prof), *base_args(mock_server, pki, tmp_path)])
+    assert rc == 2 and "secret" in err
+
+
+# --- TLS / client certificates / proxy ------------------------------------------------------------
+
+
+def test_untrusted_server_certificate_fails_by_default(capsys, mock_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    args = base_args(mock_server, pki, tmp_path)
+    i = args.index("--ca-bundle")
+    del args[i : i + 2]
+    rc, _, err = run(capsys, ["options", *args])
+    assert rc == 3 and "verif" in err.lower()
+    rc, data = run_json(capsys, ["connect", *args])
+    assert data["tls"]["verified"] is False
+    assert mock_server.mock.requests == [] or all(
+        not r["headers"].get("Authorization") for r in mock_server.mock.requests
+    )
+
+
+def test_insecure_mode_warns(capsys, mock_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    args = base_args(mock_server, pki, tmp_path)
+    i = args.index("--ca-bundle")
+    del args[i : i + 2]
+    rc, _, err = run(capsys, ["options", "--insecure", *args])
+    assert rc == 0 and "insecure" in err.lower()
+
+
+@pytest.fixture
+def mtls_server(pki: PKI) -> Any:
+    with MockServer(MockConfig(require_provisioning=False), pki, require_client_cert=True) as srv:
+        yield srv
+
+
+def test_client_cert_required_without_cert_fails(capsys, mtls_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    rc, _, err = run(capsys, ["options", *base_args(mtls_server, pki, tmp_path)])
+    assert rc == 3
+    assert "certificate" in err.lower()
+
+
+def test_client_cert_pem(capsys, mtls_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    args = base_args(mtls_server, pki, tmp_path, "--client-cert", str(pki.client_pem_combined))
+    rc, data = run_json(capsys, ["connect", *args])
+    assert rc == 0
+    assert data["tls"]["client_cert_requested"] == "yes"
+    assert data["tls"]["client_cert_sent"] is True
+    assert run(capsys, ["options", *args])[0] == 0
+    assert run(capsys, ["folders", "--protocol-version", "16.1", *args])[0] == 0
+
+
+def test_client_cert_pkcs12_and_separate_key(capsys, mtls_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    pw = tmp_path / "p12pw"
+    pw.write_text("p12pass\n")
+    pw.chmod(0o600)
+    args = base_args(mtls_server, pki, tmp_path, "--client-cert", str(pki.client_p12), "--cert-password-file", str(pw))
+    assert run(capsys, ["options", *args])[0] == 0
+    kpw = tmp_path / "kpw"
+    kpw.write_text("keypass\n")
+    kpw.chmod(0o600)
+    args = base_args(
+        mtls_server,
+        pki,
+        tmp_path,
+        "--client-cert",
+        str(pki.client_crt),
+        "--client-key",
+        str(pki.client_key_encrypted),
+        "--cert-password-file",
+        str(kpw),
+    )
+    assert run(capsys, ["options", *args])[0] == 0
+
+
+def test_client_cert_from_untrusted_ca_is_rejected(capsys, mtls_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    args = base_args(mtls_server, pki, tmp_path, "--client-cert", str(pki.other_ca_client_pem))
+    rc, _, _ = run(capsys, ["options", *args])
+    assert rc == 3
+
+
+def test_certificate_only_auth_sends_no_authorization(capsys, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    with MockServer(MockConfig(auth="none", require_provisioning=False), pki, require_client_cert=True) as srv:
+        args = base_args(srv, pki, tmp_path, "--auth", "none", "--client-cert", str(pki.client_pem_combined))
+        assert run(capsys, ["folders", "--protocol-version", "16.1", *args])[0] == 0
+        assert all("Authorization" not in r["headers"] for r in srv.mock.requests)
+
+
+def test_via_connect_proxy(capsys, mock_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    with ConnectProxy() as proxy:
+        args = base_args(mock_server, pki, tmp_path, "--proxy", proxy.url)
+        rc, data = run_json(capsys, ["connect", *args])
+        assert rc == 0 and data["tls"]["via_proxy"] == proxy.url
+        assert run(capsys, ["options", *args])[0] == 0
+        assert len(proxy.tunnels) >= 2
+        assert all(t.endswith(f":{mock_server.port}") for t in proxy.tunnels)
+
+
+def test_environment_proxy_is_ignored(capsys, mock_server, pki, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")  # would fail if honoured
+    assert run(capsys, ["options", *base_args(mock_server, pki, tmp_path)])[0] == 0
+
+
+# --- offline commands ---------------------------------------------------------------------------------
+
+
+def test_offline_encode_decode_inspect(capsys, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    xml = tmp_path / "fs.xml"
+    xml.write_text("<FolderSync xmlns='FolderHierarchy'><SyncKey>0</SyncKey></FolderSync>")
+    out_wbxml = tmp_path / "fs.wbxml"
+    assert run(capsys, ["encode", str(xml), "-o", str(out_wbxml)])[0] == 0
+    assert out_wbxml.read_bytes() == bytes.fromhex("03016A00 00 07 56 52 03 3000 01 01")
+    rc, out, _ = run(capsys, ["decode", str(out_wbxml), "--annotate"])
+    assert rc == 0 and "<SyncKey>0</SyncKey>" in out and "SWITCH_PAGE" in out
+    hexfile = tmp_path / "x.hex"
+    hexfile.write_text("03 01 6a 00 00 07 56 4c 03 31 34 32 00 01 01")
+    rc, out, _ = run(capsys, ["decode", "--from-hex", str(hexfile), "--status"])
+    assert rc == 0 and "DeviceNotProvisioned" in out
+    raw = tmp_path / "resp.http"
+    raw.write_bytes(
+        b"HTTP/1.1 200 OK\r\nContent-Type: application/vnd.ms-sync.wbxml\r\n\r\n"
+        + bytes.fromhex("03016A00 00 07 56 4c 03 31 34 32 00 01 01")
+    )
+    rc, out, _ = run(capsys, ["inspect", str(raw)])
+    assert rc == 0 and "142" in out and "DeviceNotProvisioned" in out
+    bad = tmp_path / "bad.wbxml"
+    bad.write_bytes(b"\x03\x01\x6a\x00\x45")
+    rc, _, err = run(capsys, ["decode", str(bad)])
+    assert rc == 7 and "wbxml" in err.lower()
+
+
+def test_offline_codepages_and_cert_info(capsys, pki) -> None:  # type: ignore[no-untyped-def]
+    rc, out, _ = run(capsys, ["codepages", "--namespace", "Provision"])
+    assert rc == 0 and "PolicyKey" in out
+    rc, out, _ = run(capsys, ["cert-info", "--client-cert", str(pki.client_pem_combined), "--no-prompt"])
+    assert rc == 0 and "test-device" in out
+
+
+def test_proxy_credentials_are_not_displayed(capsys, mock_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    with ConnectProxy() as proxy:
+        url = proxy.url.replace("http://", "http://alice:pr0xyPw@")
+        ev = tmp_path / "ev"
+        args = base_args(mock_server, pki, tmp_path, "--proxy", url, "--evidence-dir", str(ev), "-vv")
+        rc, out, err = run(capsys, ["connect", *args])
+        assert rc == 0
+        rc2, out2, err2 = run(capsys, ["options", *args])
+        assert rc2 == 0
+        blobs = [out, err, out2, err2, *(p.read_text("latin-1") for p in ev.rglob("*") if p.is_file())]
+        assert all("pr0xyPw" not in b for b in blobs)

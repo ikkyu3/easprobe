@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Provision initial request for EAS 14.1/16.x ([MS-ASPROV] 3.1.5.1.1).
+     settings:DeviceInformation is required for 14.1+ and must be omitted for 14.0. -->
+<Provision xmlns="Provision" xmlns:settings="Settings">
+  <settings:DeviceInformation>
+    <settings:Set>
+      <settings:Model>EAS Inspector</settings:Model>
+      <settings:FriendlyName>EAS Inspector test client</settings:FriendlyName>
+      <settings:OS>Linux</settings:OS>
+      <settings:UserAgent>EAS-Inspector/0.1</settings:UserAgent>
+    </settings:Set>
+  </settings:DeviceInformation>
+  <Policies>
+    <Policy>
+      <PolicyType>MS-EAS-Provisioning-WBXML</PolicyType>
+    </Policy>
+  </Policies>
+</Provision>
