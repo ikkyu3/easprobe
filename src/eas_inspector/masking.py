@@ -20,7 +20,6 @@ from .wbxml.codepages import INSPECTOR_NS
 _RUN_KEY = secrets.token_bytes(16)
 
 SECRET_HEADERS = {"authorization", "proxy-authorization", "x-ms-credential-service-url"}
-COOKIE_HEADERS = {"cookie", "set-cookie"}
 CHALLENGE_HEADERS = {"www-authenticate", "proxy-authenticate"}
 
 #: Elements whose content is message/attachment content or a secret: always fully replaced.

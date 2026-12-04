@@ -142,7 +142,7 @@ def decode(
         if trace:
             entries.append(TraceEntry(start, data[start : r.pos], desc, depth))
 
-    # --- header -------------------------------------------------------
+    # Header: version, public id, charset, string table.
     start = r.pos
     version = r.byte()
     if version not in (0x01, 0x02, 0x03):
@@ -180,7 +180,7 @@ def decode(
     if strtbl_len:
         warnings.append("Document has a string table; [MS-ASWBXML] says string tables are not used")
 
-    # --- body ----------------------------------------------------------
+    # Body.
     page = 0
     stack: list[ET.Element] = []
     root: ET.Element | None = None
@@ -292,7 +292,7 @@ def decode(
                 offset=start,
             )
 
-        # --- tag token ------------------------------------------------
+        # Tag token.
         if tok & C.TAG_HAS_ATTRIBUTES:
             raise WBXMLDecodeError(
                 f"Tag 0x{tok:02X} declares attributes; [MS-ASWBXML] does not use attribute encoding",

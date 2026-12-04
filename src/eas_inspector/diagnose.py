@@ -173,7 +173,10 @@ def diagnose_http(ex: HttpExchange, *, auth_method: str | None = None, client_ce
                 "Extended Protection (channel binding) mismatch, e.g. through a TLS-intercepting proxy "
                 "(compare with --no-ntlm-cbt)"
             )
-        d.next_steps.append("Run 'eas-inspector auth' to compare anonymous and authenticated OPTIONS")
+        d.next_steps.append(
+            "Sign in with the same account through another client (e.g. Outlook on the web) to separate a "
+            "credential problem from an ActiveSync-specific restriction"
+        )
     elif code == 403:
         if sub in ("403.7", "403.13", "403.16", "403.17"):
             d.possible_causes.append(_IIS_SUBSTATUS[sub])

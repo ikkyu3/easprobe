@@ -13,9 +13,6 @@ AS = "AirSync"
 BASE = "AirSyncBase"
 
 
-# ---------------------------------------------------------------------------
-# GetItemEstimate ([MS-ASCMD] 2.2.1.9)
-# ---------------------------------------------------------------------------
 def build_estimate(
     collection_id: str, sync_key: str, *, version: str, eas_class: str | None = None, filter_type: int | None = None
 ) -> ET.Element:
@@ -63,9 +60,6 @@ def parse_estimate(root: ET.Element | None) -> list[EstimateResult]:
     return out
 
 
-# ---------------------------------------------------------------------------
-# Settings ([MS-ASCMD] 2.2.1.18)
-# ---------------------------------------------------------------------------
 def build_settings_get_user_information() -> ET.Element:
     ns = "Settings"
     return E(ns, "Settings", None, E(ns, "UserInformation", None, E(ns, "Get")))
@@ -116,9 +110,6 @@ def parse_settings(root: ET.Element | None) -> SettingsResult:
     return res
 
 
-# ---------------------------------------------------------------------------
-# ItemOperations Fetch ([MS-ASCMD] 2.2.1.10)
-# ---------------------------------------------------------------------------
 def build_fetch(
     collection_id: str, server_id: str, *, body_type: str = "plain", truncation_size: int = 5120
 ) -> ET.Element:

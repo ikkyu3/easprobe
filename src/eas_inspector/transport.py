@@ -129,7 +129,6 @@ class Transport:
         self.exchanges: list[HttpExchange] = []
         self._last_request_at: float | None = None
 
-    # ------------------------------------------------------------------
     def _check_origin(self, url: str) -> None:
         if origin_of(url) != self.base_origin:
             raise SafetyError(

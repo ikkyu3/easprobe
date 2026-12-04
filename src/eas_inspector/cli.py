@@ -54,10 +54,6 @@ DEVICE_NOTICE = (
     "(DeviceType {dtype}) on the server; it is visible to the mailbox owner and administrators."
 )
 
-# ---------------------------------------------------------------------------
-# argument parsing
-# ---------------------------------------------------------------------------
-
 
 def _common_output(p: argparse.ArgumentParser) -> None:
     g = p.add_argument_group("output")
@@ -269,11 +265,6 @@ def _folder_sel(sp: argparse.ArgumentParser) -> None:
     g.add_argument("--collection-id", help="CollectionId (ServerId of the folder)")
 
 
-# ---------------------------------------------------------------------------
-# helpers
-# ---------------------------------------------------------------------------
-
-
 def _confirm(args: argparse.Namespace, what: str) -> bool:
     if getattr(args, "confirm", False):
         return True
@@ -322,11 +313,6 @@ def _write_output(path: str, data: bytes | str) -> None:
     fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "wb") as fh:
         fh.write(data.encode("utf-8") if isinstance(data, str) else data)
-
-
-# ---------------------------------------------------------------------------
-# network commands
-# ---------------------------------------------------------------------------
 
 
 def cmd_connect(args: argparse.Namespace, p: Printer) -> int:
@@ -980,7 +966,12 @@ def cmd_autodiscover(args: argparse.Namespace, p: Printer) -> int:
             domain = res.redirect.rsplit("@", 1)[-1]
             p.kv("Redirect", f"to the Autodiscover service for {domain} (not followed)")
         if res.kind in ("error", "framework-error"):
-            p.kv("Error Status", res.error_status)
+            p.kv(
+                "Error Status",
+                f"{res.error_status} {ad.STATUS_CODES.get(res.error_status or 0, '')}".strip()
+                if res.error_status is not None
+                else None,
+            )
             code_text = ad.FRAMEWORK_ERROR_CODES.get(res.error_code or 0, "")
             p.kv("ErrorCode", f"{res.error_code} {code_text}".strip() if res.error_code else None)
             p.kv("Message", res.error_message)
@@ -1002,11 +993,6 @@ def cmd_autodiscover(args: argparse.Namespace, p: Printer) -> int:
         return 0 if res.kind in ("settings", "redirect") else 6
     finally:
         rt.close()
-
-
-# ---------------------------------------------------------------------------
-# offline commands
-# ---------------------------------------------------------------------------
 
 
 def cmd_encode(args: argparse.Namespace, p: Printer) -> int:

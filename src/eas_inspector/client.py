@@ -1,13 +1,4 @@
-"""EAS client: builds ActiveSync requests and interprets responses.
-
-Responsibilities are split as follows:
-
-* :mod:`transport` - HTTP, TLS, limits and safety of the connection;
-* :mod:`wbxml`     - body encoding;
-* :mod:`status`    - Status interpretation;
-* this module      - request URI/headers ([MS-ASHTTP]), version negotiation,
-  PolicyKey handling and evidence recording.
-"""
+"""Builds ActiveSync requests ([MS-ASHTTP]) and classifies the responses."""
 
 from __future__ import annotations
 
@@ -57,7 +48,6 @@ class OptionsResult:
     commands: list[str]
     server_version: str | None
     selected_version: str | None
-    authenticated: bool
 
 
 @dataclass
@@ -100,7 +90,6 @@ class EASClient:
         self.state = state
         self.evidence = evidence
 
-    # ------------------------------------------------------------------
     def options(self, *, authenticate: bool = True, label: str = "options") -> OptionsResult:
         ex = self.transport.request("OPTIONS", authenticate=authenticate)
         versions = parse_csv_header(ex.header("MS-ASProtocolVersions"))
@@ -120,7 +109,6 @@ class EASClient:
             commands=commands,
             server_version=ex.header("MS-Server-ActiveSync"),
             selected_version=selected,
-            authenticated=authenticate,
         )
 
     def protocol_version(self) -> str:
@@ -148,7 +136,6 @@ class EASClient:
         self.state.protocol_version = result.selected_version
         return result.selected_version
 
-    # ------------------------------------------------------------------
     def build_request(
         self,
         command: str,

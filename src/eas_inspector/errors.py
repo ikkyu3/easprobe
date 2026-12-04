@@ -1,9 +1,4 @@
-"""Error hierarchy.
-
-Every error raised by EAS Inspector carries a *category* so that the CLI can
-tell the user where a problem happened (TLS, certificate, authentication,
-HTTP, EAS status, WBXML conversion, ...), instead of a bare "failed".
-"""
+"""Error types. The category tells the user which layer failed and selects the exit code."""
 
 from __future__ import annotations
 
@@ -73,22 +68,6 @@ class TLSError(EASInspectorError):
 
 class AuthenticationError(EASInspectorError):
     category = ErrorCategory.AUTHENTICATION
-
-
-class HTTPStatusError(EASInspectorError):
-    category = ErrorCategory.HTTP
-
-    def __init__(self, message: str, *, status_code: int, hint: str | None = None) -> None:
-        super().__init__(message, hint=hint)
-        self.status_code = status_code
-
-
-class EASStatusError(EASInspectorError):
-    category = ErrorCategory.EAS_STATUS
-
-    def __init__(self, message: str, *, status: int, hint: str | None = None) -> None:
-        super().__init__(message, hint=hint)
-        self.status = status
 
 
 class WBXMLError(EASInspectorError):

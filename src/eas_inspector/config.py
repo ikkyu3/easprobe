@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import tomllib
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -33,13 +33,11 @@ _SECRET_KEYS = {"password", "cert_password", "token", "secret", "proxy_password"
 
 @dataclass
 class Settings:
-    # Target ---------------------------------------------------------------
     url: str | None = None
     username: str | None = None
     domain: str | None = None
     auth: str = "basic"
     ntlm_channel_binding: bool = True
-    # Device identity (must be a test identity managed by the tester) -----
     device_id: str | None = None
     device_type: str = "EASInspector"
     user_agent: str = "EAS-Inspector/0.1"
@@ -48,26 +46,21 @@ class Settings:
     protocol_version: str = "auto"
     query_format: str = "plain"
     locale: int = 0x0409
-    # TLS ------------------------------------------------------------------
     verify_tls: bool = True
     ca_bundle: str | None = None
     tls_min_version: str = "default"
     client_cert: str | None = None
     client_key: str | None = None
-    # Proxy ----------------------------------------------------------------
     proxy: str | None = None
-    # Limits ---------------------------------------------------------------
     connect_timeout: float = 10.0
     read_timeout: float = 30.0
     max_requests: int = 20
     max_retries: int = 0
     request_delay: float = 0.5
     max_response_bytes: int = 32 * 1024 * 1024
-    # Output ---------------------------------------------------------------
     state_dir: str | None = None
     evidence_dir: str | None = None
     evidence_level: str = "redacted"
-    extra: dict[str, Any] = field(default_factory=dict)
 
     def validate(self, *, need_url: bool = True) -> None:
         if need_url:
@@ -146,7 +139,7 @@ def load_profile(path: str | os.PathLike[str]) -> dict[str, Any]:
 
 
 def apply_mapping(settings: Settings, data: dict[str, Any], *, source: str) -> None:
-    names = {f.name for f in fields(Settings)} - {"extra"}
+    names = {f.name for f in fields(Settings)}
     for key, value in data.items():
         k = key.replace("-", "_")
         if k not in names:
