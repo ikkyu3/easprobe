@@ -189,7 +189,9 @@ def _do_probe(
         insecure = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         insecure.check_hostname = False
         insecure.verify_mode = ssl.CERT_NONE
-        insecure.minimum_version = ctx.minimum_version
+        if ctx.minimum_version >= ssl.TLSVersion.TLSv1:
+            # Python 3.14 reports the OpenSSL default as SSLv3; copying that value is deprecated.
+            insecure.minimum_version = ctx.minimum_version
         if hasattr(ctx, "_msg_callback"):
             insecure._msg_callback = ctx._msg_callback  # type: ignore[attr-defined]
         result.notes.append(
