@@ -1,49 +1,78 @@
-# Using EAS Inspector with Burp Suite (or another HTTP proxy)
+# Using EAS Inspector with Burp Suite
 
-## Basic setup
+> **Not verified with Burp Suite.** The proxy code path is tested against a plain HTTP CONNECT
+> proxy that tunnels without decrypting (`tests/proxy_server.py`). Decrypting through Burp, and
+> Burp's own client-certificate handling, have not been tested. The steps below follow Burp's
+> documented behaviour.
 
-1. In Burp, open *Proxy → Proxy settings* and note the listener (default `127.0.0.1:8080`).
-2. Export Burp's CA certificate (*Proxy settings → Import / export CA certificate → Certificate in
-   DER format*) and convert it to PEM:
+## Two different set-ups
 
-   ```bash
-   openssl x509 -inform der -in burp-ca.der -out burp-ca.pem
-   ```
-
-3. Run EAS Inspector with an explicit proxy and the CA:
-
-   ```bash
-   eas-inspector options --proxy http://127.0.0.1:8080 --ca-bundle burp-ca.pem --url https://mail.lab.example/Microsoft-Server-ActiveSync -u testuser@lab.example --password-file ~/.eas-pw
-   ```
-
-`--ca-bundle` **adds** the CA to the system trust store; certificate verification stays enabled.
-Do not use `--insecure` for normal proxy work.
-
-EAS Inspector ignores the `HTTP(S)_PROXY` / `ALL_PROXY` environment variables on purpose, so
-traffic only goes through a proxy you named on the command line.
-
-Only `http://` proxy URLs (HTTP CONNECT) are supported by the `connect` TLS probe. Proxy
-credentials can be given in the URL (`http://user:pass@host:port`); they are masked in all output,
-but they do appear in your shell history, so prefer an unauthenticated local listener.
-
-## What changes when TLS is intercepted
-
-When Burp intercepts TLS it terminates the client's TLS session and opens its own session to the
-server. Consequences:
-
-| Topic | Effect | What to do |
+| | Direct | Through Burp |
 |---|---|---|
-| `connect` TLS details | Version, cipher and certificate describe the **Burp ↔ EAS Inspector** session. | Run `connect` without `--proxy` (or with Burp in pass-through for the host) to see the server's real TLS configuration. |
-| TLS client certificates | A certificate given with `--client-cert` is presented to **Burp**, not to the server. Burp only forwards a client certificate it has itself been configured with. | Add the certificate in Burp: *Settings → Network → TLS → Client TLS certificates*, scoped to the target host (Burp accepts PKCS#12 or PEM). Then you can omit `--client-cert`, or keep it if Burp also requests one. |
-| NTLM channel binding (EPA) | The channel binding token is derived from the TLS session the client sees (Burp's certificate). A server enforcing Extended Protection rejects it. | Use `--no-ntlm-cbt`. If authentication then works only without channel binding, record that the server does **not** enforce EPA (or that EPA is enforced, if it fails both ways). |
-| Client-certificate request detection | `connect` sees Burp's handshake, which usually does not request a certificate. | Probe directly. |
-| Redirects / 451 | Reported identically; nothing is followed. | - |
+| Command | no `--proxy` | `--proxy http://127.0.0.1:8080 --ca-bundle burp-ca.pem` |
+| TLS session seen by the server | EAS Inspector's | Burp's |
+| What `connect` reports | the server's TLS and certificate | Burp's TLS and Burp's generated certificate |
+| Client certificate | sent by EAS Inspector (`--client-cert`) | must be configured **in Burp** |
+| NTLM channel binding | matches the server's TLS session | does not match; use `--no-ntlm-cbt` |
+| Traffic visible in Burp | no | yes, decrypted (HTTP history) |
 
-Basic authentication and bearer tokens pass through Burp unchanged.
+A CONNECT tunnel that Burp does not intercept, for example because the host is excluded from TLS
+interception, behaves like a direct connection: the TLS session runs end to end and Burp sees only
+the host name. Requests and responses are readable in Burp only if Burp terminates TLS with its own
+CA.
 
-## Analysing captured traffic offline
+Run `connect` directly first to record the server's real TLS configuration. Then run the other
+commands through Burp to capture the traffic.
 
-Select items in Burp → *Save items* (keep "Base64-encode requests and responses" enabled) and run:
+## Trusting Burp's CA
+
+TLS verification stays enabled. Export Burp's CA certificate (*Proxy settings → Import/export CA
+certificate → Certificate in DER format*) and convert it to PEM:
+
+```bash
+openssl x509 -inform der -in burp-ca.der -out burp-ca.pem
+```
+
+```bash
+eas-inspector options --proxy http://127.0.0.1:8080 --ca-bundle burp-ca.pem --url https://mail.lab.example/Microsoft-Server-ActiveSync -u testuser@lab.example --password-file ~/.eas-pw
+```
+
+`--ca-bundle` adds the CA to the system trust store; it does not replace it. Use `--insecure` only
+to diagnose a certificate problem. EAS Inspector ignores the `HTTP(S)_PROXY` environment variables,
+so traffic goes through Burp only when `--proxy` is given. Only `http://` proxy URLs (HTTP CONNECT)
+are supported.
+
+## Client certificates
+
+When Burp intercepts, the server's certificate request goes to Burp, not to EAS Inspector. Add the
+client certificate in Burp under *Settings → Network → TLS → Client TLS certificates*, for the
+target host. Burp accepts PKCS#12 and PEM files. EAS Inspector's `--client-cert` then only matters
+if Burp itself asks for a certificate, which it normally does not.
+
+To confirm that the server really requires the certificate, compare `connect` without a proxy:
+
+- `Client cert requested: yes (handshake)` or `yes (after-http-request)`;
+- a run without `--client-cert` fails.
+
+## NTLM and channel binding
+
+NTLM sends a channel-binding token derived from the server certificate it sees (Extended
+Protection for Authentication). Through Burp, that is Burp's certificate, so a server that enforces
+Extended Protection rejects the logon with HTTP 401. Use `--no-ntlm-cbt` when going through Burp.
+
+The difference between the two runs is a finding in itself:
+
+- authentication succeeds directly but fails through Burp unless `--no-ntlm-cbt` is used: Extended
+  Protection is enforced;
+- it succeeds through Burp even without a valid binding: it is not enforced.
+
+Basic authentication and bearer tokens are not affected by interception.
+
+## Saving, decoding, editing and re-encoding WBXML
+
+### From Burp's HTTP history
+
+Select the items, then *Save items* (keep "Base64-encode requests and responses" enabled), and run:
 
 ```bash
 eas-inspector inspect saved-items.xml
@@ -51,13 +80,67 @@ eas-inspector inspect saved-items.xml
 
 For each item, `inspect` shows:
 
-- the query string (decoding both the plain and the base64 forms);
-- EAS headers such as `MS-ASProtocolVersion`, `X-MS-PolicyKey` and `X-MS-ASThrottle`;
-- the WBXML body decoded to XML;
-- every EAS `Status` element with its meaning.
+- the query string, in plain or base64 form;
+- the EAS headers;
+- the WBXML body as XML;
+- every EAS Status with its meaning.
 
-Personal data is masked unless you pass `--unmask`. The Burp XML is parsed with `defusedxml`
-(entities and external references are refused).
+Personal data is masked unless `--unmask` is given.
 
-You can also copy a single raw request or response from Burp into a file and use
-`eas-inspector inspect request.txt`.
+To get the bodies as files:
+
+```bash
+eas-inspector inspect saved-items.xml --extract work/ --unmask
+```
+
+This writes `NNN-<Command>-request.wbxml` and `.xml`, and the same for responses. The `.wbxml`
+files are byte-for-byte copies of the captured bodies. The directory is created with mode 0700 and
+the files with 0600. Without `--unmask`, the `.xml` files are masked and therefore not suitable for
+re-encoding.
+
+A single body saved from Burp (*Copy to file* on the request or response body) can be decoded
+directly:
+
+```bash
+eas-inspector decode body.bin --annotate --status
+```
+
+### Editing and re-encoding
+
+Edit the XML, then encode it. `--protocol-version` warns about tags that [MS-ASWBXML] does not list
+for that version:
+
+```bash
+eas-inspector encode work/001-FolderSync-request.xml -o edited.wbxml --protocol-version 16.1 --hex
+```
+
+The result can be pasted into Burp Repeater (*Paste from file*). It can also be sent by EAS
+Inspector through the safety checks:
+
+```bash
+eas-inspector request --cmd FolderSync --wbxml edited.wbxml --url https://mail.lab.example/Microsoft-Server-ActiveSync -u testuser@lab.example --password-file ~/.eas-pw
+```
+
+`request` decodes the body and encodes it again before sending. For a valid document this produces
+the same bytes. To replay exact bytes, including deliberately malformed ones, use Burp Repeater.
+
+The decoder keeps what is needed for a lossless round trip:
+
+- carriage returns are written as `&#13;`;
+- text containing characters that XML cannot represent is stored base64-encoded with
+  `wbxml:string="base64"`;
+- OPAQUE data is marked with `wbxml:opaque`.
+
+Leave these attributes in place when editing.
+
+## Protecting captured data
+
+Burp projects and saved items contain everything sent and received in clear text:
+
+- Basic credentials;
+- cookies;
+- mail content.
+
+Store them like the evidence written with `--evidence-level full`: encrypted, access-restricted,
+and deleted when the engagement ends. EAS Inspector's own console output and default evidence are
+masked, but the raw `.wbxml` files written by `inspect --extract` are not.

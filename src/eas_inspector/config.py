@@ -51,6 +51,10 @@ class Settings:
     tls_min_version: str = "default"
     client_cert: str | None = None
     client_key: str | None = None
+    # Paths of files holding secrets; the secrets themselves are never part of the settings.
+    password_file: str | None = None
+    cert_password_file: str | None = None
+    token_file: str | None = None
     proxy: str | None = None
     connect_timeout: float = 10.0
     read_timeout: float = 30.0

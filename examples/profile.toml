@@ -1,11 +1,11 @@
-# Example EAS Inspector profile (TOML). Pass with --config.
-# Contains NO secrets: passwords/tokens are rejected in profiles.
-# Command-line options override values from the profile.
+# EAS Inspector profile (TOML), used with --config. Command-line options override it.
+# Secrets are not allowed here; point to files that hold them instead.
 
 url = "https://mail.lab.example/Microsoft-Server-ActiveSync"
 username = "testuser@lab.example"
 auth = "basic"                 # basic | ntlm | bearer | none
 # domain = "LAB"
+password_file = "~/.eas-pw"   # first line = password, file mode 0600
 device_id = "LABTEST0001"      # a test DeviceId you manage (1-32 letters/digits)
 device_type = "EASInspector"
 protocol_version = "auto"      # auto | 14.0 | 14.1 | 16.0 | 16.1
@@ -14,6 +14,7 @@ query_format = "plain"         # plain | base64
 verify_tls = true
 # ca_bundle = "/path/to/lab-ca.pem"
 # client_cert = "/path/to/device.p12"
+# cert_password_file = "~/.eas-cert-pw"
 # proxy = "http://127.0.0.1:8080"
 
 connect_timeout = 10

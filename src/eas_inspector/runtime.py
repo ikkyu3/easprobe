@@ -44,6 +44,9 @@ _CLI_TO_SETTINGS = {
     "state_dir": "state_dir",
     "evidence_dir": "evidence_dir",
     "evidence_level": "evidence_level",
+    "password_file": "password_file",
+    "cert_password_file": "cert_password_file",
+    "token_file": "token_file",
 }
 
 
@@ -80,12 +83,12 @@ class Runtime:
         self.transport.close()
 
 
-def _secret_sources(args: argparse.Namespace) -> SecretSources:
+def _secret_sources(args: argparse.Namespace, settings: Settings) -> SecretSources:
     return SecretSources(
-        password_file=getattr(args, "password_file", None),
+        password_file=settings.password_file,
         password_stdin=getattr(args, "password_stdin", False),
-        cert_password_file=getattr(args, "cert_password_file", None),
-        token_file=getattr(args, "token_file", None),
+        cert_password_file=settings.cert_password_file,
+        token_file=settings.token_file,
         interactive=not getattr(args, "no_prompt", False),
     )
 
@@ -107,7 +110,7 @@ def build_runtime(args: argparse.Namespace, *, need_auth: bool = True) -> Runtim
     settings = settings_from_args(args)
     settings.validate(need_url=True)
     assert settings.url is not None
-    sources = _secret_sources(args)
+    sources = _secret_sources(args, settings)
 
     if not settings.verify_tls:
         print("warning: TLS certificate verification is DISABLED (--insecure)", file=sys.stderr)

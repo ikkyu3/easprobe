@@ -16,7 +16,9 @@ the code relies on a rule, the module docstring or comment cites the section as 
 | No `Authorization` header with certificate-based authentication | 2.2.1.1.2.2 | `auth.py` (`--auth none`) |
 | Cookies MUST be returned (16.x) | 2.2.1.1.2.4, 2.2.2.1.2.12 | `transport.py` (per-run cookie jar) |
 | Response headers: `MS-Server-ActiveSync`, `X-MS-Location`, `MS-ASProtocolCommands`, `MS-ASProtocolVersions`, `X-MS-RP`, `X-MS-ASThrottle`, `X-MS-Credential-Service-Url` | 2.2.2.1.2.x | `client.interpret`, `masking.py` |
-| HTTP status codes 200/400/401/403/449/451/456/457/500/503/507 | 2.2.2.1.1 | `status.HTTP_STATUS_MEANINGS` |
+| HTTP status codes 200/400/401/403/451/456/457/500/501/502/503/507; 449 for versions before 14.0 ([MS-ASCMD] 2.2.2) | 2.2.2.1.1, 3.1.5.2.x | `status.HTTP_STATUS_MEANINGS`, `diagnose.py` |
+| Base64 query value percent-encoded in the URI | 2.2.1.1.1.1 (RFC 2045 base64 appended to the URI) | `query.build_base64` |
+| `X-MS-RP`: discard local data and resynchronise | 2.2.2.1.2.9 | `client.EASClient.command` |
 | OPTIONS request and response | 2.2.3, 2.2.4 | `client.options` |
 | Protocol version negotiation | 1.7, 2.2.4.1.2.2 | `client.choose_version` |
 | Handling failed responses (no blind retries, 451 redirect reported) | 3.1.5.2 | `transport.py`, `client.interpret` |
@@ -38,7 +40,11 @@ the code relies on a rule, the module docstring or comment cites the section as 
 | Common status codes 101-184 | 2.2.2 (Common Status Codes) | `status.COMMON_STATUS` |
 | FolderSync request/response, folder Type values | 2.2.1.5, 2.2.3.186.3 (Type, FolderSync) | `commands/folders.py` |
 | Sync (initial SyncKey 0, GetChanges, WindowSize ≤ 100, FilterType, BodyPreference) | 2.2.1.21, 2.2.3.181.4 (SyncKey), 2.2.3.199 (WindowSize), 2.2.3.68.2 (FilterType) | `commands/sync.py` |
-| GetItemEstimate (14.0+ structure with `airsync:Options`) | 2.2.1.9 | `commands/misc.py` |
+| GetItemEstimate (14.0+ structure with `airsync:Options`) | 2.2.1.9, 4.9.1, 6.20 | `commands/misc.py` |
+| Empty response = success only for SendMail, SmartForward, SmartReply, Sync | 2.2.1.17, 2.2.1.19, 2.2.1.20, 2.2.1.21 | `client.EMPTY_RESPONSE_OK` |
+| GetChanges with SyncKey 0 is an error (Status 4) | 2.2.3.84 | `commands/sync.py` (not sent), mock server |
+| Autodiscover request/response (mobilesync schemas, Redirect, Error, ErrorCode 600/601) | 2.2.1.1, 2.2.3.6, 2.2.3.64, 2.2.3.147, 2.2.3.177.1, 2.2.3.186.1, 4.2, 6.2–6.4 | `commands/autodiscover.py` |
+| Request element order (Sync, Settings DeviceInformation, Provision) | 6.39, 6.45 | `tests/unit/test_spec_examples.py` |
 | Settings UserInformation / Oof Get / DeviceInformation Set | 2.2.1.18 | `commands/misc.py` |
 | ItemOperations Fetch | 2.2.1.10 | `commands/misc.py` |
 | SendMail (14.0+ WBXML: ClientId, SaveInSentItems, Mime as OPAQUE) | 2.2.1.17, 2.2.3.109 (Mime), 2.2.3.177.14 (Status) | `commands/sendmail.py` |
@@ -48,7 +54,10 @@ the code relies on a rule, the module docstring or comment cites the section as 
 
 | Feature | Section(s) | Module |
 |---|---|---|
-| Initial request (PolicyType `MS-EAS-Provisioning-WBXML`, policy key 0) | 3.1.5.1.1 | `commands/provision.build_initial` |
+| Initial request (PolicyType `MS-EAS-Provisioning-WBXML`, policy key reset to 0) | 3.1.5.1.1 | `commands/provision.build_initial`, `cli.cmd_provision` |
+| Policy Status 2 (no policy) is not an error | 2.2.2.54.1, 3.1.5.2 | `status.py`, `cli.cmd_provision` |
+| Password settings ignored unless DevicePasswordEnabled = 1 | 3.1.5.1.1.1 | `commands/provision.assess_one` |
+| Meaning of each policy setting | 2.2.2.2–2.2.2.55 | `commands/provision.POLICY_INFO` |
 | `settings:DeviceInformation` required for 14.1/16.x, not sent for 14.0 | 2.2.2.53 (settings:DeviceInformation) | `commands/provision.build_initial` |
 | Acknowledgement with temporary PolicyKey and Status (1 = applied, 3 = not applied) | 3.1.5.1.2, 3.1.5.1.2.1, 2.2.2.54.1 (Status, Policy) | `commands/provision.build_acknowledgement` |
 | Provision status values, Policy status values | 2.2.2.54.1, 2.2.2.54.2; errors 3.1.5.2 | `status.py` |

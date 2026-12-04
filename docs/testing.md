@@ -14,13 +14,16 @@ What runs:
 
 | Suite | Contents |
 |---|---|
-| `tests/unit/test_wbxml.py` | [MS-ASWBXML] example (byte-exact decode and re-encode), token tables, round trips, opaque data, aliases, malformed input (truncation, unknown tokens and pages, attributes, invalid UTF-8, overlong OPAQUE), depth and size limits, XXE/DTD rejection. |
-| `tests/unit/test_protocol.py` | Base64 query value against the [MS-ASHTTP] example, plain query escaping, OPTIONS header parsing, version choice, status interpretation, Provision/FolderSync/Sync/GetItemEstimate/SendMail builders and parsers, policy assessment. |
-| `tests/unit/test_security.py` | Header/XML/text masking, proxy-URL redaction, safety classification, state file permissions and separation, secret sources, profile secret rejection, settings validation, certificate loading (PEM, DER+encrypted key, PKCS#12, wrong passwords, key mismatch), evidence levels and permissions, HTTP/Burp capture parsing, decompression-bomb limit. |
-| `tests/integration/test_cli_mock.py` | The real CLI against a local TLS mock EAS server (`tests/mock_eas.py`) with generated throw-away PKI: TLS probe, Basic and NTLM auth, honest provisioning (compliant and non-compliant), full read flow with persisted state, base64 queries, cookies, SendMail confirmation, blocked destructive requests, request budget, read timeout, 451 redirect not followed, client-certificate-required server (PEM, PKCS#12, CRT+KEY, missing and untrusted certificates), certificate-only auth, CONNECT proxy, ignored environment proxies, no password or proxy credential in any output. |
+| `tests/unit/test_spec_examples.py` | Requests built by EAS Inspector compared with the examples and schemas in [MS-ASCMD] §4/§6 and [MS-ASPROV] §4/§6; spec responses (policy, final key, Status 142, remote wipe, Autodiscover cases) parsed and assessed; safety classification of spec examples. This material is independent of the mock server. |
+| `tests/unit/test_wbxml.py` | [MS-ASWBXML] §3 example (byte-exact), token tables, round trips including CRLF and characters XML cannot hold, opaque data, aliases, case sensitivity, version checks, malformed input, depth/size limits, XXE/DTD rejection. |
+| `tests/unit/test_protocol.py` | Base64 query against the [MS-ASHTTP] example and percent-encoding, plain query escaping, OPTIONS parsing, version choice, status tables, builders and parsers, policy assessment per setting definition. |
+| `tests/unit/test_diagnose.py` | HTTP 200 with HTML or empty bodies, IIS 403.7, challenge-less 401, gateway markers, EAS Status categories, sync-key errors, network error classification. |
+| `tests/unit/test_security.py` | Masking, proxy-URL redaction, safety rules, state file permissions and separation, secret sources, profile secret rejection, settings validation, certificate loading (PEM, DER+encrypted key, PKCS#12 incl. 3DES, wrong passwords, key mismatch), evidence levels, capture parsing, decompression-bomb limit. |
+| `tests/integration/test_cli_mock.py` | The CLI against a local TLS mock EAS server with throw-away PKI: TLS probe, Basic/NTLM, NTLM + client certificate, client certificate through a CONNECT proxy, provisioning variants (compliant, non-compliant, no policy, server accepting Status 3), full read flow, base64 queries, cookies, gateway responses, Autodiscover, capture extraction and re-encoding, SendMail confirmation, blocked destructive requests, limits, timeouts, redirects, no secrets in output. |
 
-The mock server is **not Exchange**. Passing tests show the client is internally consistent and
-follows the specification as implemented, not that it interoperates with Exchange.
+The mock server is not Exchange. It answers like the specification describes, as understood by this
+project. A test that passes against it shows that client and mock agree, not that Exchange behaves
+the same way. That is why the requests are also checked against Microsoft's published examples.
 
 CI never connects to any external Exchange server.
 
