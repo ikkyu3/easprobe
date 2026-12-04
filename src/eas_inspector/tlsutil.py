@@ -51,35 +51,70 @@ def make_ssl_context(
     return ctx
 
 
-def classify_ssl_error(text: str) -> tuple[str, str | None]:
-    """Return (summary, hint) for an OpenSSL error message."""
+def classify_ssl_error(text: str) -> tuple[str, str | None, list[str]]:
+    """Return (summary, hint, possible causes) for an OpenSSL error message."""
     t = text.lower()
     if "certificate_verify_failed" in t or "certificate verify failed" in t:
         if "self-signed" in t or "self signed" in t or "unable to get local issuer" in t:
             return (
                 "Server certificate verification failed (untrusted issuer)",
-                "If you use an interception proxy (e.g. Burp), pass its CA with --ca-bundle. "
-                "Only use --insecure for diagnosis.",
+                "Pass the issuing CA with --ca-bundle. Use --insecure only for diagnosis.",
+                [
+                    "The server uses a private or self-signed CA",
+                    "A TLS-intercepting proxy or inspection device re-signs the connection",
+                    "The server does not send its intermediate certificates",
+                ],
             )
         if "hostname mismatch" in t or "ip address mismatch" in t:
-            return ("Server certificate does not match the host name", "Check the --url host name.")
+            return (
+                "Server certificate does not match the host name",
+                "Use the host name the certificate was issued for in --url.",
+                ["The URL uses an IP address or alias not in the certificate's SANs", "Wrong virtual host or LB pool"],
+            )
         if "expired" in t:
-            return ("Server certificate has expired", None)
-        return ("Server certificate verification failed", "Use --ca-bundle for private CAs.")
-    if "certificate required" in t or "alert certificate required" in t:
+            return ("Server certificate has expired", None, ["Expired certificate on the server or the gateway"])
+        return ("Server certificate verification failed", "Use --ca-bundle for private CAs.", [])
+    if "certificate required" in t:
         return (
-            "Server requires a TLS client certificate",
+            "The server requires a TLS client certificate",
             "Provide one with --client-cert (PEM/PKCS#12) [--client-key].",
+            ["Client certificate authentication is set to 'Require' on IIS or on a TLS-terminating device"],
         )
-    if "bad certificate" in t or "unknown ca" in t or "certificate unknown" in t:
+    if "bad certificate" in t or "unknown ca" in t or "certificate unknown" in t or "unsupported certificate" in t:
         return (
-            "Server rejected the TLS client certificate",
-            "Check the certificate chain and the server's trusted CAs.",
+            "The server rejected the TLS client certificate",
+            "Run 'eas-inspector cert-info' and compare the issuer with the CAs the server trusts.",
+            [
+                "The client certificate's issuing CA is not trusted by the server",
+                "The certificate is expired, revoked or lacks the clientAuth EKU",
+                "The chain sent by the client is incomplete",
+            ],
         )
-    if "wrong version number" in t:
-        return ("TLS handshake failed: peer did not speak TLS", "Check the URL scheme/port or proxy settings.")
+    if "wrong version number" in t or "record layer failure" in t:
+        return (
+            "TLS handshake failed: the peer did not answer with TLS",
+            "Check the URL scheme, the port and --proxy.",
+            ["The port serves plain HTTP or another protocol", "A proxy returned an HTTP error instead of a tunnel"],
+        )
     if "unsupported protocol" in t or "no protocols available" in t or "protocol version" in t:
-        return ("No mutually supported TLS protocol version", "See --tls-min-version.")
+        return (
+            "No mutually supported TLS protocol version",
+            "See --tls-min-version.",
+            ["The server only supports TLS versions disabled in this OpenSSL build (e.g. TLS 1.0/1.1)"],
+        )
     if "handshake failure" in t:
-        return ("TLS handshake failure", "Cipher/protocol mismatch or a client certificate may be required.")
-    return ("TLS error", None)
+        return (
+            "TLS handshake failure",
+            None,
+            [
+                "No common cipher suite or signature algorithm",
+                "The server requires a client certificate and none was sent (TLS 1.2)",
+            ],
+        )
+    if "unexpected eof" in t or "eof occurred" in t:
+        return (
+            "The connection was closed during the TLS handshake",
+            None,
+            ["A firewall, IPS or load balancer terminated the connection", "The server refused the TLS parameters"],
+        )
+    return ("TLS error", None, [])

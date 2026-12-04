@@ -7,6 +7,7 @@ import sys
 from typing import Any, TextIO
 
 from .client import CommandResult
+from .diagnose import Diagnosis
 from .masking import mask_headers, mask_xml
 from .status import HTTP_STATUS_MEANINGS
 from .transport import HttpExchange
@@ -107,6 +108,8 @@ def print_result(p: Printer, res: CommandResult, *, show_xml: bool, show_wbxml: 
         "eas-error": "EAS COMMAND FAILED (HTTP OK)",
         "http-error": "HTTP ERROR",
         "decode-error": "WBXML DECODE ERROR",
+        "unexpected-content": "UNEXPECTED RESPONSE (not WBXML)",
+        "empty-response": "UNEXPECTED EMPTY RESPONSE",
     }.get(res.outcome, res.outcome)
     p.kv("Outcome", outcome)
     if res.statuses:
@@ -116,6 +119,8 @@ def print_result(p: Printer, res: CommandResult, *, show_xml: bool, show_wbxml: 
             p.line(f"    [{mark}] {s.path} = {s.raw}  {s.name + ' - ' if s.name else ''}{s.meaning}  ({s.source})")
     for m in res.messages:
         p.line(f"  ! {m}")
+    if res.diagnosis:
+        print_diagnosis(p, res.diagnosis)
     if show_xml:
         if res.request_root is not None:
             p.line("  --- request XML " + ("(unmasked)" if unmask else "(masked)") + " ---")
@@ -132,6 +137,19 @@ def print_result(p: Printer, res: CommandResult, *, show_xml: bool, show_wbxml: 
             p.line(hexdump(res.exchange.response_body, limit=4096))
 
 
+def print_diagnosis(p: Printer, d: Diagnosis) -> None:
+    p.line(f"  Diagnosis: {d.summary}")
+    for title, items in (
+        ("Observed", d.observed),
+        ("Possible causes (not verified)", d.possible_causes),
+        ("Next steps", d.next_steps),
+    ):
+        if items:
+            p.line(f"    {title}:")
+            for item in items:
+                p.line(f"      - {item}")
+
+
 def result_json(res: CommandResult, *, include_xml: bool, unmask: bool = False) -> dict[str, Any]:
     d: dict[str, Any] = {
         "command": res.command,
@@ -141,6 +159,7 @@ def result_json(res: CommandResult, *, include_xml: bool, unmask: bool = False) 
         "eas_statuses": [s.as_dict() for s in res.statuses],
         "needs_provisioning": res.needs_provisioning,
         "messages": res.messages,
+        "diagnosis": res.diagnosis.as_dict() if res.diagnosis else None,
     }
     if include_xml:
         if res.request_root is not None:

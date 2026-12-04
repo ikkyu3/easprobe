@@ -29,6 +29,7 @@ from .certificates import CertificateInfo, describe_certificate
 from .errors import NetworkError, ProxyError, TLSError
 from .masking import redact_url
 from .tlsutil import classify_ssl_error
+from .transport import classify_connection_error
 
 _HANDSHAKE = 22
 _CERTIFICATE_REQUEST = 13
@@ -169,9 +170,13 @@ def _do_probe(
     except ProxyError:
         raise
     except TimeoutError as exc:
-        raise NetworkError(f"TCP connection to {host}:{port} timed out") from exc
+        raise NetworkError(
+            f"TCP connection to {host}:{port} not established within {timeout}s",
+            causes=["A firewall drops the traffic", "Wrong host or port", "The host is down"],
+        ) from exc
     except OSError as exc:
-        raise NetworkError(f"TCP connection to {host}:{port} failed: {exc}") from exc
+        summary, causes = classify_connection_error(str(exc))
+        raise NetworkError(f"{summary} ({host}:{port}): {exc}", causes=causes) from exc
 
     t0 = time.perf_counter()
     try:
@@ -190,15 +195,17 @@ def _do_probe(
         result.notes.append(
             "Certificate verification failed; certificate details below were collected without verification"
         )
-        return (
-            _do_probe(url, insecure, host, port, path, proxy, timeout, False, result, phase)
-            if result.server_certificate is None
-            else result
-        )
+        if result.server_certificate is not None:
+            return result
+        try:
+            return _do_probe(url, insecure, host, port, path, proxy, timeout, False, result, phase)
+        except (TLSError, NetworkError) as again:
+            result.notes.append(f"Certificate details unavailable: second handshake failed ({again.message})")
+            return result
     except ssl.SSLError as exc:
         raw.close()
-        summary, hint = classify_ssl_error(str(exc))
-        raise TLSError(f"{summary}: {exc}", hint=hint) from exc
+        summary, hint, causes = classify_ssl_error(str(exc))
+        raise TLSError(f"{summary}: {exc}", hint=hint, causes=causes) from exc
     except OSError as exc:
         raw.close()
         raise NetworkError(f"TLS handshake failed: {exc}") from exc
@@ -235,7 +242,7 @@ def _do_probe(
                     data += chunk
                 result.http_status_line = data.split(b"\r\n", 1)[0].decode("latin-1", "replace") or None
             except ssl.SSLError as exc:
-                summary, _ = classify_ssl_error(str(exc))
+                summary, _, _ = classify_ssl_error(str(exc))
                 result.notes.append(f"TLS error after HTTP request: {summary} ({exc})")
             except OSError as exc:
                 result.notes.append(f"Connection error after HTTP request: {exc}")

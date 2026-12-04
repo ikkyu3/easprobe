@@ -15,6 +15,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
 from .config import SUPPORTED_PROTOCOL_VERSIONS, Settings
+from .diagnose import Diagnosis, diagnose_result
 from .errors import AuthenticationError, ProtocolError, WBXMLError
 from .evidence import EvidenceRecord, EvidenceRecorder
 from .query import EASQuery, build_query
@@ -25,6 +26,10 @@ from .transport import HttpExchange, Transport
 from .wbxml import decode, encode
 
 WBXML_CONTENT_TYPE = "application/vnd.ms-sync.wbxml"
+WBXML_CONTENT_TYPES = (WBXML_CONTENT_TYPE, "application/vnd.ms-sync")
+
+#: Commands whose successful response may have no body ([MS-ASCMD] 2.2.1.17, 2.2.1.19, 2.2.1.20, 2.2.1.21).
+EMPTY_RESPONSE_OK = frozenset({"SendMail", "SmartForward", "SmartReply", "Sync"})
 
 
 def parse_csv_header(value: str | None) -> list[str]:
@@ -67,6 +72,7 @@ class CommandResult:
     outcome: str = "unknown"
     messages: list[str] = field(default_factory=list)
     needs_provisioning: bool = False
+    diagnosis: Diagnosis | None = None
 
     @property
     def http_status(self) -> int | None:
@@ -194,6 +200,12 @@ class EASClient:
         )
         ex = self.transport.request("POST", query=query, headers=headers, body=body)
         result = self.interpret(command, ver, ex, root)
+        if ex.header("X-MS-RP"):
+            # The server's supported versions changed; negotiate again next time.
+            self.state.protocol_version = None
+        result.diagnosis = diagnose_result(
+            result, auth_method=self.settings.auth, client_cert=bool(self.settings.client_cert)
+        )
         if self.evidence:
             self.evidence.record(
                 EvidenceRecord(
@@ -206,6 +218,7 @@ class EASClient:
                     statuses=result.statuses,
                     outcome=result.outcome,
                     messages=result.messages,
+                    diagnosis=result.diagnosis,
                 )
             )
         return result
@@ -216,7 +229,10 @@ class EASClient:
         status = ex.status_code or 0
         ctype = (ex.header("Content-Type") or "").split(";")[0].strip().lower()
         if ex.header("X-MS-RP"):
-            res.messages.append("Server sent X-MS-RP: client must reinitialise its sync state ([MS-ASHTTP] 3.1.5.1)")
+            res.messages.append(
+                f"X-MS-RP: {ex.header('X-MS-RP')} - the server requires the client to discard local data and "
+                "resynchronise ([MS-ASHTTP] 2.2.2.1.2.9)"
+            )
         if ex.header("X-MS-ASThrottle"):
             res.messages.append(f"Server indicates throttling: X-MS-ASThrottle={ex.header('X-MS-ASThrottle')}")
         if ex.redirect_location:
@@ -224,19 +240,17 @@ class EASClient:
                 f"Redirect to {ex.redirect_location} not followed"
                 + (" (different origin)" if ex.redirect_cross_origin else "")
             )
+        if ex.truncated:
+            res.messages.append("Response body truncated at the size limit")
 
-        if ex.response_body and ctype in ("application/vnd.ms-sync.wbxml", "application/vnd.ms-sync"):
+        looks_wbxml = ex.response_body[:1] == b"\x03"
+        if ex.response_body and (ctype in WBXML_CONTENT_TYPES or (200 <= status < 300 and looks_wbxml)):
             try:
                 res.response_root = decode(ex.response_body).root
+                if ctype not in WBXML_CONTENT_TYPES:
+                    res.messages.append(f"Content-Type was {ctype or 'missing'} but the body decoded as WBXML")
             except WBXMLError as exc:
                 res.decode_error = str(exc)
-        elif ex.response_body and status == 200 and ex.response_body[:1] == b"\x03":
-            # Some proxies drop the Content-Type; try anyway.
-            try:
-                res.response_root = decode(ex.response_body).root
-                res.messages.append(f"Response Content-Type was {ctype or 'missing'} but body decoded as WBXML")
-            except WBXMLError:
-                pass
 
         res.statuses = analyze(res.response_root)
         res.needs_provisioning = needs_provisioning(res.statuses, status)
@@ -247,17 +261,24 @@ class EASClient:
         elif res.decode_error:
             res.outcome = "decode-error"
             res.messages.insert(0, f"Response body could not be decoded: {res.decode_error}")
+        elif ex.response_body and res.response_root is None:
+            res.outcome = "unexpected-content"
+            res.messages.insert(0, f"HTTP {status} with a non-WBXML body (Content-Type {ctype or 'missing'})")
+        elif not ex.response_body:
+            if command in EMPTY_RESPONSE_OK:
+                res.outcome = "success"
+                res.messages.append("Empty response body (defined as success for this command in [MS-ASCMD])")
+            else:
+                res.outcome = "empty-response"
+                res.messages.insert(0, f"HTTP {status} with an empty body; {command} responses carry WBXML")
         elif res.statuses and not all(s.ok for s in res.statuses):
             res.outcome = "eas-error"
             bad = [s for s in res.statuses if not s.ok]
             res.messages.insert(
                 0,
-                "HTTP 200 but EAS Status indicates failure: "
+                f"HTTP {status} but EAS Status indicates failure: "
                 + "; ".join(f"{s.path}={s.raw} ({s.name or s.meaning})" for s in bad[:3]),
             )
-        elif res.response_root is None and not ex.response_body:
-            res.outcome = "success"
-            res.messages.append("Empty response body")
         else:
             res.outcome = "success"
         if res.needs_provisioning:

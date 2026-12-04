@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__
+from .diagnose import Diagnosis
 from .errors import WBXMLError
 from .masking import mask_headers, mask_text, mask_xml
 from .status import StatusFinding
@@ -55,6 +56,7 @@ class EvidenceRecord:
     statuses: list[StatusFinding] | None = None
     outcome: str | None = None
     messages: list[str] | None = None
+    diagnosis: Diagnosis | None = None
 
 
 class EvidenceRecorder:
@@ -145,6 +147,7 @@ class EvidenceRecorder:
                 "outcome": rec.outcome,
                 "statuses": [s.as_dict() for s in rec.statuses or []],
                 "messages": rec.messages or [],
+                "diagnosis": rec.diagnosis.as_dict() if rec.diagnosis else None,
             },
             "files": files,
         }

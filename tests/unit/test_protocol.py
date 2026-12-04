@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import email
 import xml.etree.ElementTree as ET
+from urllib.parse import unquote
 
 import pytest
 
@@ -53,7 +54,7 @@ def test_base64_policy_key_and_user_round_trip() -> None:
         policy_key=3_000_000_001,
         encoding="base64",
     )
-    raw = base64.b64decode(build_base64(q))
+    raw = base64.b64decode(unquote(build_base64(q)))
     assert raw[0] == 161 and raw[1] == 9  # version byte, FolderSync command code ([MS-ASHTTP] 2.2.1.1.1.1.2)
     back = parse_query(build_base64(q))
     assert back.policy_key == 3_000_000_001
@@ -151,8 +152,28 @@ def test_analyze_non_numeric_status() -> None:
 
 
 def test_provision_policy_status_table() -> None:
-    ok, _, meaning, source = interpret("Provision", "Policy", 2)
-    assert not ok and "policy" in meaning.lower() and "MS-ASPROV" in source
+    ok, _, meaning, source = interpret("Provision", "Policy", 5)
+    assert not ok and "policy key" in meaning.lower() and "MS-ASPROV" in source
+    # [MS-ASPROV] 3.1.5.2: Status 2 means "no policy defined"; the client stops sending policy information.
+    assert interpret("Provision", "Policy", 2)[0] is True
+
+
+def test_base64_query_is_percent_encoded() -> None:
+    # Binary fields such as the PolicyKey can produce '+', '/' and '=' in base64.
+    q = EASQuery(
+        command="Sync",
+        user=None,
+        device_id="ABC123",
+        device_type="T",
+        protocol_version="14.1",
+        policy_key=0xFFFFFFFF,
+        encoding="base64",
+    )
+    encoded = build_base64(q)
+    assert "/" in unquote(encoded)
+    assert "+" not in encoded and "/" not in encoded and "=" not in encoded
+    back = parse_query(encoded)
+    assert back.policy_key == 0xFFFFFFFF and back.device_id == "ABC123"
 
 
 # --- Provision builders / assessment -------------------------------------------
@@ -324,3 +345,70 @@ def test_sendmail_mime_and_request() -> None:
         sendmail.build_mime(to=["a@example.test"], subject="x\r\nBcc: y@example.test", body="y")
     with pytest.raises((UsageError, ValueError)):
         sendmail.build_mime(to=["a@example.test\r\nBcc: x@example.test"], subject="x", body="y")
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "verdict"),
+    [
+        # [MS-ASPROV] 2.2.2.34/35: -1 no truncation, 0 headers only.
+        ("MaxEmailBodyTruncationSize", "-1", provision.SATISFIED),
+        ("MaxEmailBodyTruncationSize", "0", provision.UNMET),
+        ("MaxEmailHTMLBodyTruncationSize", "", provision.SATISFIED),
+        # 2.2.2.36: empty or >= 9999 means no inactivity lock.
+        ("MaxInactivityTimeDeviceLock", "9999", provision.SATISFIED),
+        ("MaxInactivityTimeDeviceLock", "", provision.SATISFIED),
+        ("MaxInactivityTimeDeviceLock", "900", provision.UNMET),
+        # 2.2.2.31/33: 0 means all items.
+        ("MaxEmailAgeFilter", "0", provision.SATISFIED),
+        ("MaxCalendarAgeFilter", "4", provision.UNMET),
+        # 2.2.2.39: server capability.
+        ("PasswordRecoveryEnabled", "1", provision.INFO),
+        ("AllowBluetooth", "2", provision.SATISFIED),
+        ("AllowBluetooth", "1", provision.UNMET),
+        ("AllowWiFi", "0", provision.UNMET),
+    ],
+)
+def test_policy_values_follow_asprov_definitions(name: str, value: str, verdict: str) -> None:
+    assert provision.assess_one(name, value, password_required=False).verdict == verdict
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "verdict"),
+    [
+        ("MinDevicePasswordLength", "", provision.SATISFIED),  # 2.2.2.38: empty or 1 = no minimum
+        ("MinDevicePasswordLength", "1", provision.SATISFIED),
+        ("MinDevicePasswordLength", "6", provision.UNMET),
+        ("AllowSimpleDevicePassword", "1", provision.SATISFIED),
+        ("AllowSimpleDevicePassword", "0", provision.UNMET),
+        ("DevicePasswordHistory", "0", provision.SATISFIED),
+    ],
+)
+def test_password_settings_when_a_password_is_required(name: str, value: str, verdict: str) -> None:
+    assert provision.assess_one(name, value, password_required=True).verdict == verdict
+    # 3.1.5.1.1.1: ignored when no password is required.
+    assert provision.assess_one(name, value, password_required=False).verdict == provision.NOT_APPLICABLE
+
+
+def test_every_policy_setting_has_a_description() -> None:
+    from eas_inspector.wbxml.codepages import page_for_namespace
+
+    page = page_for_namespace("Provision")
+    assert page is not None
+    structural = {
+        "Provision",
+        "Policies",
+        "Policy",
+        "PolicyType",
+        "PolicyKey",
+        "Data",
+        "Status",
+        "RemoteWipe",
+        "EASProvisionDoc",
+        "AccountOnlyRemoteWipe",
+        "Hash",
+        "ApplicationName",
+    }
+    missing = [
+        t.name for t in page.by_token.values() if t.name not in structural and t.name not in provision.POLICY_INFO
+    ]
+    assert missing == []

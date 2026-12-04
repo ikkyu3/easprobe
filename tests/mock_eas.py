@@ -182,6 +182,11 @@ class MockConfig:
     status_override: int | None = None
     slow_seconds: float = 0.0
     set_cookie: bool = False
+    no_policy: bool = False  # answer Policy Status 2 ("no policy for this client")
+    # Simulate an intermediary or IIS error instead of Exchange for POST requests:
+    # "html-200" (gateway login page), "iis-403.7", "challenge-less-401", "empty-200".
+    gateway: str | None = None
+    autodiscover: str = "settings"  # settings | redirect | error | framework-error
 
 
 class MockState:
@@ -294,8 +299,25 @@ class Handler(BaseHTTPRequestHandler):
             import time
 
             time.sleep(cfg.slow_seconds)
+        if cfg.gateway == "challenge-less-401":
+            self._raw(401, b"", "text/plain", extra=[("Server", "BigIP")])
+            return
         if not self._authenticated():
             self._challenge()
+            return
+        if urlsplit(self.path).path.lower() == "/autodiscover/autodiscover.xml":
+            self._autodiscover(body)
+            return
+        if cfg.gateway == "html-200":
+            page = b"<html><head><title>Secure Logon</title></head><body>Please sign in</body></html>"
+            self._raw(200, page, "text/html", extra=[("Set-Cookie", "MRHSession=abc; path=/")])
+            return
+        if cfg.gateway == "iis-403.7":
+            page = b"<html><head><title>403 - Forbidden: Access is denied.</title></head><body>HTTP Error 403.7</body>"
+            self._raw(403, page, "text/html", extra=[("Server", "Microsoft-IIS/10.0")])
+            return
+        if cfg.gateway == "empty-200":
+            self._raw(200, b"", None, extra=[("request-id", "00000000-0000-0000-0000-000000000000")])
             return
         if cfg.redirect_to:
             self.send_response(451)
@@ -345,12 +367,70 @@ class Handler(BaseHTTPRequestHandler):
             return
         handler(root, version)
 
+    def _raw(self, code: int, body: bytes, ctype: str | None, extra: list[tuple[str, str]] | None = None) -> None:
+        self.send_response(code)
+        for k, v in extra or []:
+            self.send_header(k, v)
+        if ctype:
+            self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _autodiscover(self, body: bytes) -> None:
+        kind = self.server.mock.cfg.autodiscover
+        ms = "http://schemas.microsoft.com/exchange/autodiscover/mobilesync/responseschema/2006"
+        rs = "http://schemas.microsoft.com/exchange/autodiscover/responseschema/2006"
+        port = self.server.server_address[1]
+        if kind == "framework-error":
+            inner = '<Response><Error Time="1" Id="2"><ErrorCode>601</ErrorCode><Message>Provider not found</Message></Error></Response>'
+            doc = f'<?xml version="1.0" encoding="utf-8"?><Autodiscover xmlns="{rs}">{inner}</Autodiscover>'
+        else:
+            if kind == "redirect":
+                action = "<Redirect>testuser@other.example.test</Redirect>"
+            elif kind == "error":
+                action = (
+                    "<Error><Status>2</Status><Message>The directory service could not be reached</Message></Error>"
+                )
+            else:
+                action = (
+                    f"<Settings><Server><Type>MobileSync</Type><Url>https://localhost:{port}/Microsoft-Server-ActiveSync"
+                    "</Url><Name>mail</Name></Server><Server><Type>CertEnroll</Type>"
+                    "<Url>https://cert.example.test/CertEnroll</Url><Name/><ServerData>Template</ServerData></Server>"
+                    "</Settings>"
+                )
+            doc = (
+                f'<?xml version="1.0" encoding="utf-8"?><Autodiscover xmlns="{rs}"><Response xmlns="{ms}">'
+                "<Culture>en:us</Culture><User><DisplayName>Test User</DisplayName>"
+                f"<EMailAddress>testuser@example.test</EMailAddress></User><Action>{action}</Action></Response></Autodiscover>"
+            )
+        self._raw(200, doc.encode(), "text/xml; charset=utf-8")
+
     def _provision(self, root: ET.Element | None, version: str) -> None:
         mock: MockState = self.server.mock
         assert root is not None
         policy = root.find("{Provision}Policies/{Provision}Policy")
         ack_key = policy.findtext("{Provision}PolicyKey") if policy is not None else None
         has_devinfo = root.find("{Settings}DeviceInformation") is not None
+        if ack_key is None and mock.cfg.no_policy:
+            pol = el(
+                "Provision",
+                "Policy",
+                None,
+                el("Provision", "PolicyType", "MS-EAS-Provisioning-WBXML"),
+                el("Provision", "Status", "2"),
+            )
+            _wbxml_response(
+                self,
+                el(
+                    "Provision",
+                    "Provision",
+                    None,
+                    el("Provision", "Status", "1"),
+                    el("Provision", "Policies", None, pol),
+                ),
+            )
+            return
         if ack_key is None:
             if version in ("14.1", "16.0", "16.1") and not has_devinfo:
                 _wbxml_response(self, el("Provision", "Provision", None, el("Provision", "Status", "165")))
@@ -473,6 +553,30 @@ class Handler(BaseHTTPRequestHandler):
         assert col is not None
         key = col.findtext("{AirSync}SyncKey")
         cid = col.findtext("{AirSync}CollectionId")
+        if key == "0" and col.find("{AirSync}GetChanges") is not None:
+            # [MS-ASCMD] 2.2.3.84: GetChanges with SyncKey 0 is answered with Status 4.
+            _wbxml_response(
+                self,
+                el(
+                    ns,
+                    "Sync",
+                    None,
+                    el(
+                        ns,
+                        "Collections",
+                        None,
+                        el(
+                            ns,
+                            "Collection",
+                            None,
+                            el(ns, "SyncKey", "0"),
+                            el(ns, "CollectionId", cid),
+                            el(ns, "Status", "4"),
+                        ),
+                    ),
+                ),
+            )
+            return
         if key == "0":
             _wbxml_response(
                 self,

@@ -67,7 +67,6 @@ def build_get_changes(
         None,
         E(NS, "SyncKey", sync_key),
         E(NS, "CollectionId", collection_id),
-        E(NS, "DeletesAsMoves", "1"),
         E(NS, "GetChanges"),
         E(NS, "WindowSize", str(window_size)),
         options,

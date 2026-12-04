@@ -360,7 +360,7 @@ def test_ssl_context_defaults() -> None:
         ("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: self-signed certificate", "untrusted"),
         ("[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: Hostname mismatch", "host name"),
         ("[SSL: TLSV13_ALERT_CERTIFICATE_REQUIRED] tlsv13 alert certificate required", "client certificate"),
-        ("[SSL: WRONG_VERSION_NUMBER] wrong version number", "did not speak TLS"),
+        ("[SSL: WRONG_VERSION_NUMBER] wrong version number", "did not answer with TLS"),
         ("something odd", "TLS error"),
     ],
 )
@@ -476,3 +476,22 @@ def test_cli_output_files_are_owner_only(tmp_path: Path) -> None:
     out = tmp_path / "out.wbxml"
     assert main(["encode", str(xml), "-o", str(out)]) == 0
     assert stat.S_IMODE(out.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_pkcs12_encryption_variants(tmp_path: Path, pki, legacy: bool) -> None:  # type: ignore[no-untyped-def]
+    # Older Windows/OpenSSL exports use PBE-SHA1-3DES; current ones use PBES2/AES.
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.serialization import pkcs12
+
+    cc = load_client_certificate(str(pki.client_pem_combined))
+    builder = serialization.PrivateFormat.PKCS12.encryption_builder()
+    if legacy:
+        builder = builder.key_cert_algorithm(pkcs12.PBES.PBESv1SHA1And3KeyTripleDESCBC).hmac_hash(hashes.SHA1())  # noqa: S303 - legacy format under test
+    else:
+        builder = builder.key_cert_algorithm(pkcs12.PBES.PBESv2SHA256AndAES256CBC)
+    blob = pkcs12.serialize_key_and_certificates(b"x", cc.private_key, cc.certificate, None, builder.build(b"pw"))
+    path = tmp_path / "c.pfx"
+    path.write_bytes(blob)
+    loaded = load_client_certificate(str(path), password_provider=lambda _l: Secret("pw"))
+    assert loaded.info.sha256 == cc.info.sha256

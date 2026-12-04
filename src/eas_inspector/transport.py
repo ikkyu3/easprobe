@@ -196,21 +196,31 @@ class Transport:
                 stream=True,
             )
         except requests.exceptions.SSLError as exc:
-            summary, hint = classify_ssl_error(str(exc))
-            raise TLSError(f"{summary}: {_short(exc)}", hint=hint) from exc
+            summary, hint, causes = classify_ssl_error(str(exc))
+            raise TLSError(f"{summary}: {_short(exc)}", hint=hint, causes=causes) from exc
         except requests.exceptions.ProxyError as exc:
             raise ProxyError(
-                f"Proxy connection failed: {_short(exc)}", hint="Check --proxy and that the proxy is running."
+                f"Proxy connection failed: {_short(exc)}",
+                hint="Check --proxy and that the proxy is running.",
+                causes=["The proxy is not listening on that address", "The proxy refused the CONNECT request"],
             ) from exc
         except requests.exceptions.ConnectTimeout as exc:
             raise NetworkError(
-                f"Connection timed out after {self.options.connect_timeout}s",
-                hint="Firewall, routing or wrong host/port?",
+                f"TCP connection not established within {self.options.connect_timeout}s",
+                causes=[
+                    "A firewall drops the traffic (no reset is sent)",
+                    "Wrong host or port, or no route to the host",
+                    "The host is down",
+                ],
             ) from exc
         except requests.exceptions.ReadTimeout as exc:
-            raise NetworkError(f"No response within {self.options.read_timeout}s (read timeout)") from exc
+            raise NetworkError(
+                f"Connected, but no response within {self.options.read_timeout}s (read timeout)",
+                causes=["The server or a gateway is slow or hanging", "An inspection device holds the connection"],
+            ) from exc
         except requests.exceptions.ConnectionError as exc:
-            raise NetworkError(f"Connection failed: {_short(exc)}") from exc
+            summary, causes = classify_connection_error(str(exc))
+            raise NetworkError(f"{summary}: {_short(exc)}", causes=causes) from exc
         except requests.exceptions.RequestException as exc:
             raise NetworkError(f"HTTP request failed: {_short(exc)}") from exc
 
@@ -252,6 +262,31 @@ class Transport:
 
     def close(self) -> None:
         self.session.close()
+
+
+def classify_connection_error(text: str) -> tuple[str, list[str]]:
+    t = text.lower()
+    if any(
+        k in t
+        for k in (
+            "name or service not known",
+            "nodename nor servname",
+            "getaddrinfo failed",
+            "temporary failure in name resolution",
+            "no address associated",
+        )
+    ):
+        return "DNS resolution failed", ["The host name does not exist in DNS or DNS is not reachable from here"]
+    if "connection refused" in t:
+        return "TCP connection refused", ["Nothing listens on that port", "A firewall actively rejects the traffic"]
+    if "connection reset" in t or "connection aborted" in t or "remotedisconnected" in t:
+        return "Connection reset or closed by the peer", [
+            "An IPS, firewall or load balancer reset the connection",
+            "The server closed the connection during TLS or HTTP processing",
+        ]
+    if "network is unreachable" in t or "no route to host" in t:
+        return "Network unreachable", ["No route to the host from this machine (VPN, routing, firewall)"]
+    return "Connection failed", []
 
 
 def _short(exc: BaseException) -> str:

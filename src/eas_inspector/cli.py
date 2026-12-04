@@ -15,16 +15,17 @@ from .commands import folders as folders_cmd
 from .commands import misc, provision, sendmail
 from .commands import sync as sync_cmd
 from .config import AUTH_METHODS, EVIDENCE_LEVELS, QUERY_FORMATS, SUPPORTED_PROTOCOL_VERSIONS, TLS_VERSIONS
+from .diagnose import diagnose_http
 from .errors import EASInspectorError, ErrorCategory, SafetyError, UsageError
-from .masking import redact_url
-from .render import Printer, exchange_summary, print_exchange, print_result, result_json
+from .masking import mask_xml, redact_url
+from .render import Printer, exchange_summary, print_diagnosis, print_exchange, print_result, result_json
 from .runtime import Runtime, build_runtime, load_cert, settings_from_args
 from .safety import CONFIRM, classify
 from .session import StateStore
 from .status import HTTP_STATUS_MEANINGS, analyze
 from .tlsprobe import probe
 from .tlsutil import make_ssl_context
-from .wbxml import annotated, decode, encode, hexdump, parse_xml, to_xml
+from .wbxml import annotated, decode, encode, hexdump, parse_xml, to_xml, unsupported_tags
 from .wbxml.codepages import PAGES_BY_NUMBER, page_for_namespace
 
 EXIT_CODES = {
@@ -45,6 +46,8 @@ EXIT_CODES = {
     ErrorCategory.SAFETY: 8,
     ErrorCategory.LIMIT: 9,
 }
+#: Device policy / provisioning prevents the command (EAS Status 139-145 or HTTP 449).
+EXIT_POLICY = 10
 
 DEVICE_NOTICE = (
     "note: POST commands register/update an ActiveSync device partnership for DeviceId {dev} "
@@ -209,10 +212,21 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--confirm", action="store_true")
     sp.add_argument("--save-response", metavar="FILE", help="write the raw response body to FILE")
 
+    sp = add(
+        "autodiscover",
+        "Autodiscover (MS-ASCMD 2.2.1.1) against the explicitly given URL; redirects are reported, not followed",
+    )
+    sp.add_argument("--email", required=True, help="SMTP address of the test account")
+
     sp = add("encode", "convert XML to WBXML (offline)", network=False)
     sp.add_argument("input", help="XML file ('-' for stdin)")
     sp.add_argument("-o", "--output", help="output WBXML file (default: hex dump to stdout)")
     sp.add_argument("--hex", action="store_true", help="also print a hex dump")
+    sp.add_argument(
+        "--protocol-version",
+        choices=SUPPORTED_PROTOCOL_VERSIONS,
+        help="warn about tags [MS-ASWBXML] does not list for this protocol version",
+    )
     sp = add("decode", "convert WBXML to XML (offline)", network=False)
     sp.add_argument("input", help="WBXML file ('-' for stdin); use --from-hex for hex text")
     sp.add_argument("-o", "--output", help="write XML to FILE")
@@ -227,6 +241,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("input", help="file to analyse")
     sp.add_argument("--unmask", action="store_true", help="do not mask personal data in printed XML")
     sp.add_argument("--json", action="store_true")
+    sp.add_argument(
+        "--extract",
+        metavar="DIR",
+        help="write each WBXML body as .wbxml (raw) and .xml (masked unless --unmask) for editing",
+    )
     sp = add("codepages", "list WBXML code pages and tokens (offline)", network=False)
     sp.add_argument("--namespace", help="show the tokens of one namespace (e.g. AirSync)")
     sp = add("cert-info", "show details of a client certificate file (offline)", network=False)
@@ -388,6 +407,10 @@ def cmd_options(args: argparse.Namespace, p: Printer) -> int:
         unsupported = [v for v in result.versions if v not in SUPPORTED_PROTOCOL_VERSIONS]
         p.kv("Versions not implemented here", unsupported or None)
         p.line("  ! An OPTIONS response does not prove that authentication or mailbox access succeeded.")
+        if ex.status_code != 200:
+            diag = diagnose_http(ex, auth_method=rt.settings.auth, client_cert=rt.client_cert is not None)
+            print_diagnosis(p, diag)
+            p.put("diagnosis", diag.as_dict())
         p.put(
             "options",
             {
@@ -419,12 +442,12 @@ def cmd_auth(args: argparse.Namespace, p: Printer) -> int:
         p.kv("Offered auth schemes", schemes or None)
         verdict["anonymous_http_status"] = anon.exchange.status_code
         verdict["offered_schemes"] = schemes
-        if (
-            rt.settings.auth not in ("none", "bearer")
-            and schemes
-            and rt.settings.auth.lower() not in (s.lower() for s in schemes)
-        ):
-            p.line(f"  ! Server did not offer '{rt.settings.auth}' in WWW-Authenticate (offered: {', '.join(schemes)})")
+        offered = {s.lower() for s in schemes}
+        if rt.settings.auth in ("basic", "ntlm") and schemes and rt.settings.auth not in offered:
+            if rt.settings.auth == "ntlm" and "negotiate" in offered:
+                p.line("  Server offers Negotiate but not NTLM directly; NTLM is sent inside Negotiate.")
+            else:
+                p.line(f"  ! Server did not offer '{rt.settings.auth}' (offered: {', '.join(schemes)})")
 
         authd = rt.client.options(authenticate=True, label="auth-authenticated-options")
         p.heading(
@@ -436,15 +459,15 @@ def cmd_auth(args: argparse.Namespace, p: Printer) -> int:
         code = authd.exchange.status_code
         verdict["authenticated_http_status"] = code
         if code == 200:
-            msg = "HTTP authentication accepted by the ActiveSync endpoint (OPTIONS 200)."
-        elif code == 401:
-            msg = "Authentication rejected (HTTP 401): wrong credentials, method not enabled, or account locked."
-        elif code == 403:
-            msg = "HTTP 403: authenticated but forbidden (user not enabled for ActiveSync or access rule)."
+            msg = "Authenticated OPTIONS returned HTTP 200: the credentials were accepted."
         else:
-            msg = f"HTTP {code}: {HTTP_STATUS_MEANINGS.get(code or 0, '')}"
+            msg = f"Authenticated OPTIONS returned HTTP {code}: {HTTP_STATUS_MEANINGS.get(code or 0, '')}"
         p.kv("Result", msg)
         verdict["http_auth"] = msg
+        if code != 200:
+            diag = diagnose_http(authd.exchange, auth_method=rt.settings.auth, client_cert=rt.client_cert is not None)
+            print_diagnosis(p, diag)
+            verdict["diagnosis"] = diag.as_dict()
         if authd.selected_version and rt.settings.protocol_version == "auto" and code == 200:
             rt.state.protocol_version = authd.selected_version
 
@@ -483,16 +506,16 @@ def cmd_provision(args: argparse.Namespace, p: Printer) -> int:
     try:
         _device_notice(rt, p)
         version = rt.client.protocol_version()
-        info = {
-            "Model": rt.settings.device_model,
-            "FriendlyName": "EAS Inspector test client",
-            "OS": rt.settings.device_os,
-            "UserAgent": rt.settings.user_agent,
-        }
         p.heading(f"Provision phase 1: request policy (protocol {version})")
         res = rt.client.command(
-            "Provision", provision.build_initial(version, info), label="provision-initial", policy_key="0"
+            "Provision",
+            provision.build_initial(version, _device_information(rt)),
+            label="provision-initial",
+            policy_key="0",
         )
+        # [MS-ASPROV] 3.1.5.1.1: the current policy key is reset to 0 for the initial request.
+        rt.state.policy_key = None
+        rt.state.policy_acknowledged_status = None
         _show(p, args, res, "provision-initial")
         parsed = provision.parse_response(res.response_root)
         if parsed.remote_wipe or parsed.account_only_remote_wipe:
@@ -500,30 +523,28 @@ def cmd_provision(args: argparse.Namespace, p: Printer) -> int:
             p.line("  !!! EAS Inspector does not acknowledge wipe directives. Stop and contact the administrator.")
             p.put("remote_wipe_directive", True)
             return 6
-        if not res.ok or not parsed.policies:
-            p.line("  ! No policy was returned.")
-            return 6 if res.outcome != "success" else 0
+        if not res.ok:
+            return _rc(res)
+        if not parsed.policies:
+            p.line("  The server returned no policy.")
+            return 0
         pol = parsed.policies[0]
+        if pol.status == 2:
+            p.line("  Policy Status 2: no policy is defined for this client ([MS-ASPROV] 3.1.5.2); nothing to apply.")
+            p.put("policy", {"type": pol.policy_type, "status": pol.status})
+            return 0
         if pol.policy_type != provision.POLICY_TYPE_WBXML:
-            p.line(f"  ! Ignoring policy of unsupported type {pol.policy_type!r} ([MS-ASPROV] 3.1.5.1.1)")
+            p.line(f"  ! Ignoring policy of unsupported type {pol.policy_type!r} ([MS-ASPROV] 3.1.5.1.2.1)")
             return 6
         assessments = provision.assess_policy(pol.settings)
-        p.heading("Policy assessment (what this client can truthfully claim)")
-        p.table(
-            ["Setting", "Value", "Assessment", "Reason"],
-            [
-                [a.name, a.value if not isinstance(a.value, list) else f"{len(a.value)} entries", a.verdict, a.reason]
-                for a in assessments
-            ],
-        )
         unmet = [a for a in assessments if a.verdict == provision.UNMET]
         ack_status = provision.honest_ack_status(assessments)
-        p.kv("Policy status", pol.status)
+        _print_policy(p, assessments)
         p.kv("Unmet requirements", len(unmet))
         p.kv(
             "Acknowledgement status",
             f"{ack_status} ("
-            + ("success: no unmet requirements" if ack_status == 1 else "client did not apply the policy")
+            + ("policy applied: nothing unmet" if ack_status == 1 else "the client did not apply the policy")
             + ")",
         )
         p.put(
@@ -532,14 +553,14 @@ def cmd_provision(args: argparse.Namespace, p: Printer) -> int:
                 "type": pol.policy_type,
                 "status": pol.status,
                 "settings": pol.settings,
-                "assessment": [a.__dict__ for a in assessments],
-                "honest_ack_status": ack_status,
+                "assessment": [a.as_dict() for a in assessments],
+                "acknowledgement_status": ack_status,
             },
         )
         if unmet:
-            p.line("  ! This client cannot meet the policy requirements listed as 'unmet'.")
-            p.line("  ! It will NOT report compliance. A server that enforces the policy will deny further commands")
-            p.line("  !   (e.g. Status 142/139/141) - that outcome is itself an assessment result.")
+            p.line("  EAS Inspector will not report compliance with these settings. A server that enforces its")
+            p.line("  policy will refuse mailbox commands (EAS Status 139-144); that refusal is a finding,")
+            p.line("  not an authentication failure.")
         if not args.acknowledge:
             p.line("  Policy retrieved only (phase 1). Use --acknowledge to send the acknowledgement (phase 2).")
             return 0
@@ -560,20 +581,55 @@ def cmd_provision(args: argparse.Namespace, p: Printer) -> int:
             rt.state.policy_key = final.policy_key
             rt.state.policy_acknowledged_status = ack_status
             p.kv("Final PolicyKey stored", "yes")
+            if ack_status != provision.ACK_SUCCESS:
+                p.line("  ! Finding: the server issued a final PolicyKey although the client reported that it did")
+                p.line("  !   not apply the policy (Status 3). The policy is not enforced for this device.")
+                p.put("policy_enforced", False)
             return 0
         p.kv("Final PolicyKey", "not issued")
-        return 6
+        if ack.ok:
+            p.line("  ! Acknowledgement answered without a final PolicyKey.")
+        return EXIT_POLICY if ack_status != provision.ACK_SUCCESS else _rc(ack) or 6
     finally:
         rt.save_state()
         rt.close()
 
 
+def _device_information(rt: Runtime) -> dict[str, str]:
+    return {
+        "Model": rt.settings.device_model,
+        "FriendlyName": "EAS Inspector test client",
+        "OS": rt.settings.device_os,
+        "UserAgent": rt.settings.user_agent,
+    }
+
+
+def _print_policy(p: Printer, assessments: list[provision.Assessment]) -> None:
+    def shown(v: object) -> str:
+        if isinstance(v, list):
+            return f"{len(v)} entries"
+        return "(empty)" if v in ("", None) else str(v)
+
+    p.heading(f"Policy settings ({len(assessments)})")
+    p.table(
+        ["Setting", "Value", "Assessment", "Meaning"],
+        [[a.name, shown(a.value), a.verdict, a.meaning] for a in assessments],
+    )
+    unmet = [a for a in assessments if a.verdict == provision.UNMET]
+    if unmet:
+        p.line("")
+        p.line("  Requirements EAS Inspector does not meet:")
+        for a in unmet:
+            p.line(f"    - {a.name}={shown(a.value)}: {a.reason}" + (f" ({a.section})" if a.section else ""))
+
+
 def _rc(res: CommandResult) -> int:
-    """Exit code for a command result: 0 ok, 4 HTTP auth failure, 6 EAS failure, 5 other HTTP failure."""
     if res.ok:
         return 0
     if res.http_status in (401, 403):
         return 4
+    if res.needs_provisioning:
+        return EXIT_POLICY
     return 6 if res.outcome == "eas-error" else 5
 
 
@@ -586,6 +642,9 @@ def cmd_folders(args: argparse.Namespace, p: Printer) -> int:
         p.heading(f"FolderSync (SyncKey {key})")
         _show(p, args, res, "foldersync")
         if not res.ok:
+            if any(s.namespace == "FolderHierarchy" and s.value == 9 for s in res.statuses):
+                rt.state.folder_sync_key = "0"
+                p.line("  ! Invalid FolderSync key: stored key reset to 0; re-run to resynchronise the hierarchy.")
             return _rc(res)
         parsed = folders_cmd.parse(res.response_root)
         folders_cmd.apply(rt.state, parsed, initial=key == "0")
@@ -618,7 +677,7 @@ def cmd_sync(args: argparse.Namespace, p: Printer) -> int:
             _show(p, args, res, "sync-initial")
             cols = sync_cmd.parse(res.response_root)
             if not res.ok or not cols or not cols[0].sync_key:
-                return 6
+                return _rc(res) or 6
             col.sync_key = cols[0].sync_key
             col.eas_class = eas_class
         items_all: list[dict[str, Any]] = []
@@ -637,9 +696,11 @@ def cmd_sync(args: argparse.Namespace, p: Printer) -> int:
             res = rt.client.command("Sync", req, label=f"sync-page{page}")
             _show(p, args, res, f"sync-page{page}")
             if not res.ok:
-                if any(s.value == 3 for s in res.statuses):
+                if any(s.namespace == "AirSync" and s.value == 3 for s in res.statuses):
                     col.sync_key = "0"
                     p.line("  ! Invalid SyncKey: stored key reset to 0; re-run to re-prime.")
+                if any(s.namespace == "AirSync" and s.value == 12 for s in res.statuses):
+                    p.line("  ! Folder hierarchy changed: run 'eas-inspector folders' first.")
                 return _rc(res)
             cols = sync_cmd.parse(res.response_root)
             if not cols:
@@ -717,7 +778,7 @@ def cmd_estimate(args: argparse.Namespace, p: Printer) -> int:
         for e in misc.parse_estimate(res.response_root):
             p.kv(f"Estimate for {e.collection_id}", e.estimate)
         p.put("estimates", [e.__dict__ for e in misc.parse_estimate(res.response_root)])
-        return 0 if res.ok else 6
+        return _rc(res)
     finally:
         rt.save_state()
         rt.close()
@@ -733,20 +794,15 @@ def cmd_settings(args: argparse.Namespace, p: Printer) -> int:
         _show(p, args, res, "settings")
         parsed = misc.parse_settings(res.response_root)
         _print_sections(p, parsed, args.unmask)
-        rc = rc or (0 if res.ok else 6)
+        rc = rc or _rc(res)
         if args.oof:
             res = rt.client.command("Settings", misc.build_settings_get_oof(), label="settings-oof")
             p.heading("Settings Oof Get")
             _show(p, args, res, "settings-oof")
             _print_sections(p, misc.parse_settings(res.response_root), args.unmask)
-            rc = rc or (0 if res.ok else 6)
+            rc = rc or _rc(res)
         if args.set_device_info:
-            info = {
-                "Model": rt.settings.device_model,
-                "FriendlyName": "EAS Inspector test client",
-                "OS": rt.settings.device_os,
-                "UserAgent": rt.settings.user_agent,
-            }
+            info = _device_information(rt)
             if not _confirm(args, f"send Settings DeviceInformation Set for DeviceId {rt.state.device_id}"):
                 raise SafetyError("Settings Set not confirmed", hint="Use --confirm.")
             res = rt.client.command(
@@ -757,7 +813,7 @@ def cmd_settings(args: argparse.Namespace, p: Printer) -> int:
             )
             p.heading("Settings DeviceInformation Set")
             _show(p, args, res, "settings-set")
-            rc = rc or (0 if res.ok else 6)
+            rc = rc or _rc(res)
         return rc
     finally:
         rt.save_state()
@@ -792,7 +848,7 @@ def cmd_fetch(args: argparse.Namespace, p: Printer) -> int:
             if args.show_body and f.body_text:
                 p.line("  --- body (truncated to 2000 chars) ---")
                 p.line(f.body_text[:2000])
-        return 0 if res.ok else 6
+        return _rc(res)
     finally:
         rt.save_state()
         rt.close()
@@ -814,7 +870,7 @@ def cmd_send_mail(args: argparse.Namespace, p: Printer) -> int:
         _show(p, args, res, "sendmail")
         if res.ok:
             p.kv("Result", "Accepted by the server (empty response). Delivery is not verified by this tool.")
-        return 0 if res.ok else 6
+        return _rc(res)
     finally:
         rt.save_state()
         rt.close()
@@ -839,6 +895,10 @@ def cmd_request(args: argparse.Namespace, p: Printer) -> int:
     rt = build_runtime(args)
     try:
         _device_notice(rt, p)
+        if root is not None:
+            version = rt.client.protocol_version()
+            for issue in unsupported_tags(root, version):
+                print(f"warning: not defined for protocol {version}: {issue}", file=sys.stderr)
         res = rt.client.command(args.cmd, root, label=f"request-{args.cmd}", parameters=params, confirmed=confirmed)
         p.heading(f"{args.cmd} (hand-crafted)")
         args.show_xml = True if not p.json_mode else args.show_xml
@@ -852,6 +912,98 @@ def cmd_request(args: argparse.Namespace, p: Printer) -> int:
         rt.close()
 
 
+def cmd_autodiscover(args: argparse.Namespace, p: Printer) -> int:
+    from urllib.parse import urlsplit
+
+    from .commands import autodiscover as ad
+    from .masking import token
+    from .wbxml import parse_xml as parse
+
+    if "@" not in args.email:
+        raise UsageError("--email must be an SMTP address")
+    args.no_state = True  # no ActiveSync device state is involved
+    rt = build_runtime(args)
+    try:
+        url = rt.settings.url or ""
+        if not urlsplit(url).path.lower().endswith("/autodiscover/autodiscover.xml"):
+            p.line("  ! The URL does not end with /autodiscover/autodiscover.xml")
+        p.heading("Candidate URLs for this domain ([MS-ASCMD] 4.2; not contacted)")
+        for u in ad.candidate_urls(args.email):
+            p.line(f"  {u}")
+        req = ad.build_request(args.email)
+        ex = rt.transport.request("POST", headers={"Content-Type": ad.CONTENT_TYPE}, body=ad.request_body(req))
+        p.heading("Autodiscover request")
+        print_exchange(p, ex, show_headers=args.verbose > 0)
+        resp_root = None
+        problem = None
+        if ex.status_code == 200 and ex.response_body.lstrip()[:1] == b"<":
+            try:
+                resp_root = parse(ex.response_body)
+            except EASInspectorError as exc:
+                problem = f"Response is not well-formed XML: {exc}"
+        elif ex.status_code == 200:
+            problem = "HTTP 200 but the body is not XML"
+        if rt.evidence:
+            from .evidence import EvidenceRecord
+
+            rt.evidence.record(
+                EvidenceRecord(ex, "autodiscover", command="Autodiscover", request_root=req, response_root=resp_root)
+            )
+        if ex.status_code != 200 or problem:
+            if problem:
+                p.line(f"  ! {problem}")
+            diag = diagnose_http(ex, auth_method=rt.settings.auth, client_cert=rt.client_cert is not None)
+            print_diagnosis(p, diag)
+            p.put("diagnosis", diag.as_dict())
+            return 4 if ex.status_code in (401, 403) else 5
+        assert resp_root is not None
+        if args.show_xml:
+            p.line(to_xml(resp_root if args.unmask else mask_xml(resp_root)))
+        res = ad.parse_response(resp_root)
+        p.heading(f"Autodiscover result: {res.kind}")
+
+        def shown(value: str | None) -> str | None:
+            return value if args.unmask or not value else token(value)
+
+        p.kv("Culture", res.culture)
+        p.kv("User display name", shown(res.display_name))
+        p.kv("User e-mail", shown(res.email))
+        origin = urlsplit(url).hostname
+        for srv in res.servers:
+            note = ""
+            if srv.url and urlsplit(srv.url).hostname != origin:
+                note = "  (different host; not contacted)"
+            p.kv(f"{srv.type or 'Server'} URL", f"{srv.url}{note}")
+            p.kv(f"{srv.type or 'Server'} Name", srv.name, indent=4)
+            p.kv(f"{srv.type or 'Server'} ServerData", srv.server_data, indent=4)
+        if res.redirect:
+            domain = res.redirect.rsplit("@", 1)[-1]
+            p.kv("Redirect", f"to the Autodiscover service for {domain} (not followed)")
+        if res.kind in ("error", "framework-error"):
+            p.kv("Error Status", res.error_status)
+            code_text = ad.FRAMEWORK_ERROR_CODES.get(res.error_code or 0, "")
+            p.kv("ErrorCode", f"{res.error_code} {code_text}".strip() if res.error_code else None)
+            p.kv("Message", res.error_message)
+            p.kv("DebugData", res.debug_data)
+        if res.mobilesync_urls:
+            p.line("  Next: run 'eas-inspector options --url <MobileSync URL>' if that endpoint is in scope.")
+        p.put(
+            "autodiscover",
+            {
+                "kind": res.kind,
+                "servers": [s.__dict__ for s in res.servers],
+                "redirect_domain": res.redirect.rsplit("@", 1)[-1] if res.redirect else None,
+                "error_status": res.error_status,
+                "error_code": res.error_code,
+                "error_message": res.error_message,
+                "http": exchange_summary(ex),
+            },
+        )
+        return 0 if res.kind in ("settings", "redirect") else 6
+    finally:
+        rt.close()
+
+
 # ---------------------------------------------------------------------------
 # offline commands
 # ---------------------------------------------------------------------------
@@ -860,6 +1012,9 @@ def cmd_request(args: argparse.Namespace, p: Printer) -> int:
 def cmd_encode(args: argparse.Namespace, p: Printer) -> int:
     root = parse_xml(_read_input(args.input))
     blob = encode(root)
+    if args.protocol_version:
+        for issue in unsupported_tags(root, args.protocol_version):
+            print(f"warning: not defined for protocol {args.protocol_version}: {issue}", file=sys.stderr)
     if args.output:
         _write_output(args.output, blob)
         p.line(f"Wrote {len(blob)} bytes of WBXML to {args.output}")
@@ -899,22 +1054,25 @@ def cmd_decode(args: argparse.Namespace, p: Printer) -> int:
 
 def cmd_inspect(args: argparse.Namespace, p: Printer) -> int:
     from .httpmsg import load_capture
-    from .masking import mask_headers, mask_xml
+    from .masking import mask_headers
     from .query import parse_query
 
     data = _read_input(args.input)
+    extract = Path(args.extract).expanduser() if args.extract else None
+    if extract is not None:
+        extract.mkdir(parents=True, exist_ok=True)
+        if os.name == "posix":
+            os.chmod(extract, 0o700)
+        print(f"warning: raw .wbxml files in {extract} are not masked", file=sys.stderr)
     if data[:1] == b"\x03" and data[2:3] == b"\x6a":
-        result = decode(data)
-        root = result.root if args.unmask else mask_xml(result.root)
+        doc: dict[str, Any] = {}
         p.heading(f"WBXML document {args.input}")
-        p.line(to_xml(root).rstrip())
-        for s in analyze(result.root):
-            p.line(f"  [{'ok ' if s.ok else 'ERR'}] {s.path} = {s.raw}  {s.name + ' - ' if s.name else ''}{s.meaning}")
-        p.put("xml", to_xml(root))
+        _inspect_body(p, data, None, args.unmask, doc, "response", None, extract, Path(args.input).stem)
+        p.put("document", doc)
         return 0
     items = load_capture(data, args.input)
     out: list[dict[str, Any]] = []
-    for item in items:
+    for index, item in enumerate(items, 1):
         entry: dict[str, Any] = {"source": item.source, "url": item.url}
         p.heading(f"{item.source}" + (f"  {item.url}" if item.url else ""))
         command = None
@@ -950,7 +1108,9 @@ def cmd_inspect(args: argparse.Namespace, p: Printer) -> int:
             for k, v in mask_headers(r.headers):
                 if p.verbose:
                     p.line(f"    {k}: {v}")
-            _inspect_body(p, r.body, r.header("Content-Type"), args.unmask, entry, "request", command)
+            _inspect_body(
+                p, r.body, r.header("Content-Type"), args.unmask, entry, "request", command, extract, f"{index:03d}"
+            )
         if item.response:
             r = item.response
             meaning = HTTP_STATUS_MEANINGS.get(r.status_code or 0, "")
@@ -967,17 +1127,25 @@ def cmd_inspect(args: argparse.Namespace, p: Printer) -> int:
                 if r.header(h):
                     p.kv(h, dict(mask_headers([(h, r.header(h) or "")]))[h], 4)
             entry["response"] = {"status": r.status_code, "headers": mask_headers(r.headers)}
-            _inspect_body(p, r.body, r.header("Content-Type"), args.unmask, entry, "response", command)
+            _inspect_body(
+                p, r.body, r.header("Content-Type"), args.unmask, entry, "response", command, extract, f"{index:03d}"
+            )
         out.append(entry)
     p.put("items", out)
     return 0
 
 
 def _inspect_body(
-    p: Printer, body: bytes, ctype: str | None, unmask: bool, entry: dict[str, Any], which: str, command: str | None
+    p: Printer,
+    body: bytes,
+    ctype: str | None,
+    unmask: bool,
+    entry: dict[str, Any],
+    which: str,
+    command: str | None,
+    extract: Path | None = None,
+    base: str = "",
 ) -> None:
-    from .masking import mask_xml
-
     if not body:
         p.line(f"    ({which} body empty)")
         return
@@ -994,6 +1162,12 @@ def _inspect_body(
     p.line(f"    --- {which} XML ({'unmasked' if unmask else 'masked'}) ---")
     p.line(to_xml(root, declaration=False).rstrip())
     entry[f"{which}_xml"] = to_xml(root)
+    if extract is not None:
+        stem = f"{base}-{command or 'item'}-{which}" if base else which
+        _write_output(str(extract / f"{stem}.wbxml"), body)
+        _write_output(str(extract / f"{stem}.xml"), to_xml(root))
+        p.line(f"    saved {stem}.wbxml and {stem}.xml ({'unmasked' if unmask else 'masked'}) to {extract}")
+        entry[f"{which}_files"] = [f"{stem}.wbxml", f"{stem}.xml"]
     if which == "response":
         findings = analyze(res.root)
         for s in findings:
@@ -1110,6 +1284,7 @@ COMMANDS: dict[str, Callable[[argparse.Namespace, Printer], int]] = {
     "fetch": cmd_fetch,
     "send-mail": cmd_send_mail,
     "request": cmd_request,
+    "autodiscover": cmd_autodiscover,
     "encode": cmd_encode,
     "decode": cmd_decode,
     "inspect": cmd_inspect,
@@ -1134,9 +1309,14 @@ def main(argv: list[str] | None = None) -> int:
         p.flush_json()
         return rc
     except EASInspectorError as exc:
-        p.put("error", {"category": exc.category.value, "message": exc.message, "hint": exc.hint})
+        p.put(
+            "error",
+            {"category": exc.category.value, "message": exc.message, "possible_causes": exc.causes, "hint": exc.hint},
+        )
         p.flush_json()
         print(f"error [{exc.category.value}]: {exc.message}", file=sys.stderr)
+        for cause in exc.causes:
+            print(f"possible cause (not verified): {cause}", file=sys.stderr)
         if exc.hint:
             print(f"hint: {exc.hint}", file=sys.stderr)
         return EXIT_CODES.get(exc.category, 1)

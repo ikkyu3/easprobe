@@ -32,19 +32,31 @@ SATISFIED = "satisfied"
 NOT_APPLICABLE = "not-applicable"
 INFO = "informational"
 
+#: Child order of settings:DeviceInformation/Set in the Settings request schema ([MS-ASCMD] 6.39).
+DEVICE_INFORMATION_FIELDS = (
+    "Model",
+    "IMEI",
+    "FriendlyName",
+    "OS",
+    "OSLanguage",
+    "PhoneNumber",
+    "UserAgent",
+    "MobileOperator",
+)
+
 
 def build_initial(version: str, device_info: dict[str, str] | None) -> ET.Element:
     """Initial request ([MS-ASPROV] 3.1.5.1.1).
 
-    ``settings:DeviceInformation`` MUST be sent for 14.1/16.0/16.1 and MUST NOT
-    be sent for 14.0 and earlier ([MS-ASPROV] 2.2.2.53).
+    ``settings:DeviceInformation`` is optional but only defined for 14.1, 16.0
+    and 16.1 ([MS-ASPROV] 2.2.2.53); servers can insist on it (Status 165).
     """
     root = E("Provision", "Provision")
     if version in ("14.1", "16.0", "16.1"):
         info = dict(device_info or {})
         info.setdefault("Model", "EAS Inspector")
         set_elem = E("Settings", "Set")
-        for key in ("Model", "IMEI", "FriendlyName", "OS", "OSLanguage", "PhoneNumber", "MobileOperator", "UserAgent"):
+        for key in DEVICE_INFORMATION_FIELDS:
             if info.get(key):
                 set_elem.append(E("Settings", key, info[key]))
         root.append(E("Settings", "DeviceInformation", None, set_elem))
@@ -100,11 +112,10 @@ class ProvisionResponse:
     account_only_remote_wipe: bool
 
 
-def _int(text: str | None) -> int | None:
-    try:
-        return int(text) if text is not None and text.strip() != "" else None
-    except ValueError:
-        return None
+def _int(value: object) -> int | None:
+    if isinstance(value, str) and value.strip().lstrip("-").isdigit():
+        return int(value)
+    return None
 
 
 def parse_response(root: ET.Element | None) -> ProvisionResponse:
@@ -142,6 +153,52 @@ def parse_response(root: ET.Element | None) -> ProvisionResponse:
 # Policy assessment
 # ---------------------------------------------------------------------------
 
+#: Meaning of each EASProvisionDoc setting, with its [MS-ASPROV] section.
+POLICY_INFO: dict[str, tuple[str, str]] = {
+    "AllowBluetooth": ("2.2.2.2", "Bluetooth: 0 disabled, 1 hands-free only, 2 allowed"),
+    "AllowBrowser": ("2.2.2.3", "Web browser allowed (1) or not (0)"),
+    "AllowCamera": ("2.2.2.4", "Built-in camera allowed (1) or not (0)"),
+    "AllowConsumerEmail": ("2.2.2.5", "Personal e-mail accounts allowed on the device"),
+    "AllowDesktopSync": ("2.2.2.6", "Desktop ActiveSync allowed"),
+    "AllowHTMLEmail": ("2.2.2.7", "HTML-formatted e-mail allowed"),
+    "AllowInternetSharing": ("2.2.2.8", "Internet sharing (tethering) allowed"),
+    "AllowIrDA": ("2.2.2.9", "Infrared connections allowed"),
+    "AllowPOPIMAPEmail": ("2.2.2.10", "POP/IMAP e-mail allowed"),
+    "AllowRemoteDesktop": ("2.2.2.11", "Remote Desktop allowed"),
+    "AllowSimpleDevicePassword": ("2.2.2.12", "Simple passwords (1111, abcd) allowed"),
+    "AllowSMIMEEncryptionAlgorithmNegotiation": ("2.2.2.13", "S/MIME algorithm negotiation (0 none, 1 strong, 2 any)"),
+    "AllowSMIMESoftCerts": ("2.2.2.14", "Soft certificates allowed for S/MIME"),
+    "AllowStorageCard": ("2.2.2.15", "Storage card allowed"),
+    "AllowTextMessaging": ("2.2.2.16", "SMS/text messaging allowed"),
+    "AllowUnsignedApplications": ("2.2.2.17", "Unsigned applications may run"),
+    "AllowUnsignedInstallationPackages": ("2.2.2.18", "Unsigned installation packages may be installed"),
+    "AllowWiFi": ("2.2.2.19", "Wi-Fi allowed"),
+    "AlphanumericDevicePasswordRequired": ("2.2.2.20", "Device password must be alphanumeric"),
+    "ApprovedApplicationList": ("2.2.2.22", "Only the listed in-memory applications may run"),
+    "AttachmentsEnabled": ("2.2.2.23", "Attachments may be downloaded"),
+    "DevicePasswordEnabled": ("2.2.2.25", "Device password required"),
+    "DevicePasswordExpiration": ("2.2.2.26", "Days until the device password expires (empty: none)"),
+    "DevicePasswordHistory": ("2.2.2.27", "Number of previous passwords that cannot be reused"),
+    "MaxAttachmentSize": ("2.2.2.30", "Maximum attachment size in bytes (empty: no limit)"),
+    "MaxCalendarAgeFilter": ("2.2.2.31", "Calendar sync window (0 all, 4 2 weeks ... 7 6 months)"),
+    "MaxDevicePasswordFailedAttempts": ("2.2.2.32", "Failed unlocks before wipe or lockout"),
+    "MaxEmailAgeFilter": ("2.2.2.33", "E-mail sync window (0 all, 1 1 day ... 5 1 month)"),
+    "MaxEmailBodyTruncationSize": ("2.2.2.34", "Plain text body truncation (-1 none, 0 headers only)"),
+    "MaxEmailHTMLBodyTruncationSize": ("2.2.2.35", "HTML body truncation (-1 none, 0 headers only)"),
+    "MaxInactivityTimeDeviceLock": ("2.2.2.36", "Seconds of inactivity before the device locks (>=9999: none)"),
+    "MinDevicePasswordComplexCharacters": ("2.2.2.37", "Character groups required in the password (1-4)"),
+    "MinDevicePasswordLength": ("2.2.2.38", "Minimum password length (empty or 1: none)"),
+    "PasswordRecoveryEnabled": ("2.2.2.39", "Server can store a recovery password sent by the client"),
+    "RequireDeviceEncryption": ("2.2.2.46", "Device storage must be encrypted"),
+    "RequireEncryptedSMIMEMessages": ("2.2.2.47", "Outgoing mail must be S/MIME encrypted"),
+    "RequireEncryptionSMIMEAlgorithm": ("2.2.2.48", "S/MIME encryption algorithm (0 3DES, 1 DES, 2-4 RC2)"),
+    "RequireManualSyncWhenRoaming": ("2.2.2.49", "Only manual sync while roaming"),
+    "RequireSignedSMIMEAlgorithm": ("2.2.2.50", "S/MIME signing algorithm (0 SHA1, 1 MD5)"),
+    "RequireSignedSMIMEMessages": ("2.2.2.51", "Outgoing mail must be S/MIME signed"),
+    "RequireStorageCardEncryption": ("2.2.2.52", "Storage card must be encrypted"),
+    "UnapprovedInROMApplicationList": ("2.2.2.55", "Listed in-ROM applications must not run"),
+}
+
 
 @dataclass
 class Assessment:
@@ -150,153 +207,137 @@ class Assessment:
     verdict: str
     reason: str
 
+    @property
+    def meaning(self) -> str:
+        return POLICY_INFO.get(self.name, ("", "Unknown setting"))[1]
 
-# Device-level restrictions: a value of 0 ("not allowed") must be enforced on the device.
+    @property
+    def section(self) -> str | None:
+        info = POLICY_INFO.get(self.name)
+        return f"[MS-ASPROV] {info[0]}" if info else None
+
+    def as_dict(self) -> dict[str, object]:
+        return {**self.__dict__, "meaning": self.meaning, "section": self.section}
+
+
+# Restrictions a mobile device enforces on itself. [MS-ASPROV] lets a client ignore a
+# setting for a capability it does not have, but the host running this tool may have
+# that capability and nothing restricts it, so a value of 0 is reported as unmet.
 _DEVICE_ALLOW_FLAGS = {
-    "AllowStorageCard": "removable storage restriction",
-    "AllowCamera": "camera restriction",
-    "AllowUnsignedApplications": "application signing restriction",
-    "AllowUnsignedInstallationPackages": "installation package restriction",
-    "AllowWiFi": "Wi-Fi restriction",
-    "AllowTextMessaging": "SMS restriction",
-    "AllowPOPIMAPEmail": "POP/IMAP restriction",
-    "AllowIrDA": "IrDA restriction",
-    "AllowDesktopSync": "desktop sync restriction",
-    "AllowBrowser": "browser restriction",
-    "AllowConsumerEmail": "consumer e-mail restriction",
-    "AllowRemoteDesktop": "remote desktop restriction",
-    "AllowInternetSharing": "Internet sharing restriction",
+    "AllowStorageCard",
+    "AllowCamera",
+    "AllowUnsignedApplications",
+    "AllowUnsignedInstallationPackages",
+    "AllowWiFi",
+    "AllowTextMessaging",
+    "AllowPOPIMAPEmail",
+    "AllowIrDA",
+    "AllowDesktopSync",
+    "AllowBrowser",
+    "AllowConsumerEmail",
+    "AllowRemoteDesktop",
+    "AllowInternetSharing",
 }
-_PASSWORD_DEPENDENT = {
+# Password requirements, ignored when DevicePasswordEnabled is 0 or absent ([MS-ASPROV] 3.1.5.1.1.1).
+_PASSWORD_REQUIREMENTS = {
+    "AllowSimpleDevicePassword",
     "AlphanumericDevicePasswordRequired",
-    "MinDevicePasswordLength",
-    "MinDevicePasswordComplexCharacters",
     "DevicePasswordExpiration",
     "DevicePasswordHistory",
     "MaxDevicePasswordFailedAttempts",
-    "AllowSimpleDevicePassword",
-    "PasswordRecoveryEnabled",
-    "MaxInactivityTimeDeviceLock",
+    "MinDevicePasswordComplexCharacters",
+    "MinDevicePasswordLength",
 }
-_CONTENT_LIMITS = {
-    "MaxAttachmentSize": "attachment size limit",
-    "MaxCalendarAgeFilter": "calendar age filter",
-    "MaxEmailAgeFilter": "e-mail age filter",
-    "MaxEmailBodyTruncationSize": "plain text body truncation limit",
-    "MaxEmailHTMLBodyTruncationSize": "HTML body truncation limit",
-}
-_NOT_APPLICABLE = {
-    "RequireSignedSMIMEAlgorithm": "S/MIME algorithm choice; this tool does not use S/MIME",
-    "RequireEncryptionSMIMEAlgorithm": "S/MIME algorithm choice; this tool does not use S/MIME",
-    "AllowSMIMEEncryptionAlgorithmNegotiation": "S/MIME negotiation; this tool does not use S/MIME",
-    "AllowSMIMESoftCerts": "S/MIME soft certificates; this tool does not use S/MIME",
+_SMIME_OPTIONS = {
+    "RequireSignedSMIMEAlgorithm",
+    "RequireEncryptionSMIMEAlgorithm",
+    "AllowSMIMEEncryptionAlgorithmNegotiation",
+    "AllowSMIMESoftCerts",
 }
 
 
-def _flag(value: object) -> int | None:
-    if isinstance(value, str) and value.strip().lstrip("-").isdigit():
-        return int(value)
-    return None
+def _password_setting_active(name: str, value: object) -> bool:
+    v = _int(value)
+    if value in ("", None):
+        return False
+    if name == "AllowSimpleDevicePassword":
+        return v == 0
+    if name == "AlphanumericDevicePasswordRequired":
+        return v == 1
+    if name == "MinDevicePasswordLength":
+        return v is not None and v > 1
+    return v is not None and v > 0
+
+
+def assess_one(name: str, value: object, *, password_required: bool) -> Assessment:
+    v = _int(value)
+    empty = value in ("", None) or value == []
+    if name == "DevicePasswordEnabled":
+        if v == 1:
+            return Assessment(name, value, UNMET, "EAS Inspector cannot require a device or application password")
+        return Assessment(name, value, SATISFIED, "No device password required")
+    if name in _PASSWORD_REQUIREMENTS:
+        if not password_required:
+            return Assessment(name, value, NOT_APPLICABLE, "Ignored: DevicePasswordEnabled is not 1 (3.1.5.1.1.1)")
+        if not _password_setting_active(name, value):
+            return Assessment(name, value, SATISFIED, "No requirement set")
+        return Assessment(name, value, UNMET, "Password requirement; EAS Inspector has no device password")
+    if name == "PasswordRecoveryEnabled":
+        return Assessment(name, value, INFO, "Server capability, not a client requirement")
+    if name == "MaxInactivityTimeDeviceLock":
+        if empty or (v is not None and v >= 9999):
+            return Assessment(name, value, SATISFIED, "No inactivity lock required")
+        return Assessment(name, value, UNMET, "EAS Inspector cannot lock the device after inactivity")
+    if name in ("RequireDeviceEncryption", "RequireStorageCardEncryption"):
+        if v == 1:
+            return Assessment(name, value, UNMET, "EAS Inspector does not encrypt data it stores (state, evidence)")
+        return Assessment(name, value, SATISFIED, "Not required")
+    if name in ("RequireSignedSMIMEMessages", "RequireEncryptedSMIMEMessages"):
+        if v == 1:
+            return Assessment(name, value, UNMET, "EAS Inspector sends unsigned, unencrypted MIME")
+        return Assessment(name, value, SATISFIED, "Not required")
+    if name in _SMIME_OPTIONS:
+        return Assessment(name, value, NOT_APPLICABLE, "S/MIME option; EAS Inspector does not use S/MIME")
+    if name == "AllowBluetooth":
+        if v is not None and v < 2:
+            return Assessment(name, value, UNMET, "Bluetooth restriction is not enforced on this host")
+        return Assessment(name, value, SATISFIED, "Allowed")
+    if name in _DEVICE_ALLOW_FLAGS:
+        if v == 0:
+            return Assessment(name, value, UNMET, "Device restriction is not enforced on this host")
+        return Assessment(name, value, SATISFIED, "Allowed")
+    if name == "AllowHTMLEmail":
+        if v == 0:
+            return Assessment(name, value, UNMET, "EAS Inspector can request HTML bodies (--body-type html)")
+        return Assessment(name, value, SATISFIED, "Allowed")
+    if name == "AttachmentsEnabled":
+        if v == 0:
+            return Assessment(name, value, UNMET, "EAS Inspector does not block attachment downloads")
+        return Assessment(name, value, SATISFIED, "Allowed")
+    if name == "MaxAttachmentSize":
+        if empty:
+            return Assessment(name, value, SATISFIED, "No limit")
+        return Assessment(name, value, UNMET, "Attachment size limit is not enforced")
+    if name in ("MaxCalendarAgeFilter", "MaxEmailAgeFilter"):
+        if empty or v == 0:
+            return Assessment(name, value, SATISFIED, "No limit")
+        return Assessment(name, value, UNMET, "Sync window limit is not enforced automatically")
+    if name in ("MaxEmailBodyTruncationSize", "MaxEmailHTMLBodyTruncationSize"):
+        if empty or v == -1:
+            return Assessment(name, value, SATISFIED, "No truncation required")
+        return Assessment(name, value, UNMET, "Body truncation limit is not enforced automatically")
+    if name == "RequireManualSyncWhenRoaming":
+        return Assessment(name, value, SATISFIED, "EAS Inspector only synchronises when run manually")
+    if name in ("ApprovedApplicationList", "UnapprovedInROMApplicationList"):
+        if empty:
+            return Assessment(name, value, SATISFIED, "Empty list")
+        return Assessment(name, value, UNMET, "Application allow/deny lists cannot be enforced")
+    return Assessment(name, value, UNMET, "Unknown setting; compliance cannot be assessed")
 
 
 def assess_policy(settings: dict[str, object]) -> list[Assessment]:
-    """Classify each policy setting from this tool's point of view."""
-    out: list[Assessment] = []
-    pw_enabled = _flag(settings.get("DevicePasswordEnabled")) == 1
-    for name, value in settings.items():
-        v = _flag(value)
-        if name == "DevicePasswordEnabled":
-            if v == 1:
-                out.append(
-                    Assessment(
-                        name, value, UNMET, "Device password required; this tool cannot enforce a device password"
-                    )
-                )
-            else:
-                out.append(Assessment(name, value, SATISFIED, "No device password required"))
-        elif name in _PASSWORD_DEPENDENT:
-            if pw_enabled and value not in ("", None):
-                out.append(Assessment(name, value, UNMET, "Password/lock requirement; cannot be enforced by this tool"))
-            else:
-                out.append(Assessment(name, value, NOT_APPLICABLE, "Only relevant when a device password is required"))
-        elif name in ("RequireDeviceEncryption", "RequireStorageCardEncryption"):
-            if v == 1:
-                out.append(
-                    Assessment(name, value, UNMET, "Storage encryption required; this tool does not encrypt local data")
-                )
-            else:
-                out.append(Assessment(name, value, SATISFIED, "Not required"))
-        elif name in ("RequireSignedSMIMEMessages", "RequireEncryptedSMIMEMessages"):
-            if v == 1:
-                out.append(
-                    Assessment(
-                        name,
-                        value,
-                        UNMET,
-                        "S/MIME required for outgoing mail; this tool sends unsigned/unencrypted MIME",
-                    )
-                )
-            else:
-                out.append(Assessment(name, value, SATISFIED, "Not required"))
-        elif name == "AllowBluetooth":
-            if v is not None and v < 2:
-                out.append(Assessment(name, value, UNMET, "Bluetooth restriction must be enforced on the device"))
-            else:
-                out.append(Assessment(name, value, SATISFIED, "Bluetooth allowed"))
-        elif name in _DEVICE_ALLOW_FLAGS:
-            if v == 0:
-                out.append(
-                    Assessment(
-                        name,
-                        value,
-                        UNMET,
-                        f"Device-level {_DEVICE_ALLOW_FLAGS[name]}; cannot be enforced on the host running this tool",
-                    )
-                )
-            else:
-                out.append(Assessment(name, value, SATISFIED, "Allowed"))
-        elif name == "AllowHTMLEmail":
-            if v == 0:
-                out.append(
-                    Assessment(name, value, UNMET, "HTML e-mail disallowed; this tool does not filter HTML bodies")
-                )
-            else:
-                out.append(Assessment(name, value, SATISFIED, "Allowed"))
-        elif name == "AttachmentsEnabled":
-            if v == 0:
-                out.append(
-                    Assessment(
-                        name,
-                        value,
-                        UNMET,
-                        "Attachments disallowed; this tool does not block attachment download requests",
-                    )
-                )
-            else:
-                out.append(Assessment(name, value, SATISFIED, "Allowed"))
-        elif name in _CONTENT_LIMITS:
-            if value in ("", None) or v in (0, -1):
-                out.append(Assessment(name, value, SATISFIED, "No limit set"))
-            else:
-                out.append(
-                    Assessment(
-                        name, value, UNMET, f"{_CONTENT_LIMITS[name]} is not enforced automatically by this tool"
-                    )
-                )
-        elif name == "RequireManualSyncWhenRoaming":
-            out.append(Assessment(name, value, SATISFIED, "This tool never synchronises automatically"))
-        elif name in ("ApprovedApplicationList", "UnapprovedInROMApplicationList"):
-            if value:
-                out.append(
-                    Assessment(name, value, UNMET, "Application allow/deny lists cannot be enforced by this tool")
-                )
-            else:
-                out.append(Assessment(name, value, SATISFIED, "Empty list"))
-        elif name in _NOT_APPLICABLE:
-            out.append(Assessment(name, value, NOT_APPLICABLE, _NOT_APPLICABLE[name]))
-        else:
-            out.append(Assessment(name, value, UNMET, "Unknown policy setting; compliance cannot be assessed"))
-    return out
+    password_required = _int(settings.get("DevicePasswordEnabled")) == 1
+    return [assess_one(name, value, password_required=password_required) for name, value in settings.items()]
 
 
 def honest_ack_status(assessments: list[Assessment]) -> int:

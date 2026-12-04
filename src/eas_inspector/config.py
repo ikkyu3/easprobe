@@ -111,8 +111,8 @@ class Settings:
             raise ConfigError("device_type must be non-empty visible ASCII ([MS-ASHTTP] 2.2.1.1.1.2)")
         if self.proxy:
             p = urlsplit(self.proxy)
-            if p.scheme not in ("http", "https") or not p.hostname:
-                raise ConfigError("Proxy must be an http:// or https:// URL, e.g. http://127.0.0.1:8080")
+            if p.scheme != "http" or not p.hostname:
+                raise ConfigError("Proxy must be an http:// URL (HTTP CONNECT), e.g. http://127.0.0.1:8080")
         for path_attr in ("ca_bundle", "client_cert", "client_key"):
             value = getattr(self, path_attr)
             if value and not Path(value).expanduser().is_file():

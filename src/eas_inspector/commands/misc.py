@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 
 from . import E, child_text, local
+from .provision import DEVICE_INFORMATION_FIELDS
 from .sync import BODY_TYPES
 
 AS = "AirSync"
@@ -73,7 +74,7 @@ def build_settings_get_user_information() -> ET.Element:
 def build_settings_set_device_information(info: dict[str, str]) -> ET.Element:
     ns = "Settings"
     s = E(ns, "Set")
-    for key in ("Model", "IMEI", "FriendlyName", "OS", "OSLanguage", "PhoneNumber", "MobileOperator", "UserAgent"):
+    for key in DEVICE_INFORMATION_FIELDS:
         if info.get(key):
             s.append(E(ns, key, info[key]))
     return E(ns, "Settings", None, E(ns, "DeviceInformation", None, s))

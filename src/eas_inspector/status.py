@@ -179,6 +179,8 @@ _PING = {
     2: "Changes occurred in at least one of the monitored folders.",
     3: "The Ping command request omitted required parameters.",
     4: "Syntax error in Ping command request.",
+    5: "The specified heartbeat interval is outside the allowed range.",
+    6: "The Ping command request exceeded the maximum number of folders to monitor.",
     7: "Folder hierarchy sync required.",
     8: "An error occurred on the server.",
 }
@@ -191,7 +193,9 @@ _TABLES: dict[tuple[str, str | None], tuple[dict[int, str], frozenset[int], str]
     ("ItemOperations", None): (_ITEMOPERATIONS, frozenset({1}), "MS-ASCMD 2.2.3.177.8"),
     ("Settings", None): (_SETTINGS, frozenset({1}), "MS-ASCMD 2.2.3.177.15"),
     ("Provision", "Provision"): (_PROVISION, frozenset({1}), "MS-ASPROV 2.2.2.54.2"),
-    ("Provision", "Policy"): (_POLICY, frozenset({1}), "MS-ASPROV 2.2.2.54.1"),
+    # Policy Status 2 ("no policy for this client") is not a failure: [MS-ASPROV] 3.1.5.2
+    # tells the client to stop sending policy information.
+    ("Provision", "Policy"): (_POLICY, frozenset({1, 2}), "MS-ASPROV 2.2.2.54.1"),
     ("Move", None): (_MOVE, frozenset({3}), "MS-ASCMD 2.2.3.177.10"),
     ("Ping", None): (_PING, frozenset({1, 2}), "MS-ASCMD 2.2.3.177.11"),
     ("ComposeMail", None): ({}, frozenset(), "MS-ASCMD 2.2.3.177.14"),

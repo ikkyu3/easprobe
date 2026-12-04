@@ -12,7 +12,7 @@ import base64
 import binascii
 import struct
 from dataclasses import dataclass, field
-from urllib.parse import parse_qsl, quote, urlencode
+from urllib.parse import parse_qsl, quote, unquote, urlencode
 
 from .errors import ProtocolError
 
@@ -113,7 +113,9 @@ def build_base64(q: EASQuery) -> str:
         if len(raw) > 255:
             raise ProtocolError(f"Parameter {name!r} is too long ({len(raw)} > 255)")
         out += bytes([PARAMETER_TAGS[name], len(raw)]) + raw
-    return base64.b64encode(bytes(out)).decode("ascii")
+    # '+', '/' and '=' are percent-encoded: a server that form-decodes the query would
+    # otherwise turn '+' into a space. The spec example contains none of them.
+    return quote(base64.b64encode(bytes(out)).decode("ascii"), safe="")
 
 
 def build_query(q: EASQuery) -> str:
@@ -150,8 +152,6 @@ def _parse_plain(query: str) -> EASQuery:
 
 
 def _parse_base64(query: str) -> EASQuery:
-    from urllib.parse import unquote
-
     raw_q = unquote(query)
     try:
         raw = base64.b64decode(raw_q + "=" * (-len(raw_q) % 4), validate=True)
