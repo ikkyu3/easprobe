@@ -612,3 +612,14 @@ def test_client_certificate_through_connect_proxy(capsys, pki, tmp_path) -> None
         assert rc == 0 and data["tls"]["client_cert_requested"] == "yes"
         assert run(capsys, ["folders", "--protocol-version", "16.1", *args])[0] == 0
         assert proxy.tunnels
+
+
+def test_profile_can_point_to_password_file(capsys, mock_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    pw = _pw(tmp_path, "Passw0rd!")
+    prof = tmp_path / "lab.toml"
+    prof.write_text(
+        f'url = "{mock_server.url}"\nusername = "testuser"\npassword_file = "{pw}"\nca_bundle = "{pki.ca_pem}"\n'
+        f'state_dir = "{tmp_path / "state"}"\nrequest_delay = 0\n'
+    )
+    rc, out, _ = run(capsys, ["options", "--config", str(prof), "--no-prompt"])
+    assert rc == 0 and "16.1" in out
