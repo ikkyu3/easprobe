@@ -8,8 +8,9 @@
   [MS-ASCMD]/[MS-ASPROV] (`tests/unit/test_spec_examples.py`). Use
   [live-exchange-validation.md](live-exchange-validation.md) to check against your lab.
 - **Burp Suite:** not verified. Only a plain CONNECT proxy, without decryption, was tested.
-- **Platforms:** Ubuntu 24.04 and the Kali Linux rolling container image. Not tested on Kali on real
-  hardware, macOS or Windows.
+- **Platforms:** tested on Ubuntu 24.04 and the Kali Linux rolling container image. The automated
+  tests also pass on macOS and Windows in GitHub Actions. Not used by hand on Kali on real hardware,
+  macOS or Windows.
 
 ## Not implemented
 

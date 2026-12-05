@@ -197,7 +197,7 @@ Not yet tested with Burp Suite. See [docs/burp.md](docs/burp.md).
 | Burp Suite | proxy support | **not tested**; plain CONNECT proxy only |
 | Ubuntu 24.04, Python 3.11–3.13 | yes | yes |
 | Kali Linux rolling, Python 3.14 | yes | in the official container image |
-| macOS, Windows | expected to work | not tested |
+| macOS, Windows | yes | automated tests pass in GitHub Actions (Python 3.13); not used by hand |
 
 Not implemented:
 

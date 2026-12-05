@@ -172,7 +172,7 @@ Burp Suite での動作確認は未実施です。詳しくは [docs/burp.md](do
 | Burp Suite | プロキシに対応 | **未確認**(復号しない CONNECT プロキシでのみ試験) |
 | Ubuntu 24.04、Python 3.11〜3.13 | 対応 | 確認済み |
 | Kali Linux rolling、Python 3.14 | 対応 | 公式コンテナイメージで確認 |
-| macOS、Windows | 動作する見込み | 未確認 |
+| macOS、Windows | 対応 | GitHub Actions で自動テストに合格(Python 3.13)。手動での利用は未確認 |
 
 未実装の機能:
 

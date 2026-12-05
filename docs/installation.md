@@ -63,7 +63,8 @@ For development, use `pip install -e ".[dev]"` instead.
 ## Other systems
 
 Use the same commands on Debian and Ubuntu. On macOS and Windows, `pipx install .` or a virtual
-environment should work, but neither has been tested. On Windows the POSIX permission checks
+environment should work; the automated tests pass there in GitHub Actions (Python 3.13), but the tool
+has not been used by hand on either. On Windows the POSIX permission checks
 described below are skipped; protect the state and evidence directories with NTFS permissions.
 
 ## File locations
