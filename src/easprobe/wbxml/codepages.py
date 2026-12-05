@@ -6,10 +6,10 @@ from dataclasses import dataclass, field
 
 from ._codepage_data import CODE_PAGE_DATA
 
-#: Namespace used for EAS Inspector's own annotations in XML (never sent on the wire).
-INSPECTOR_NS = "urn:eas-inspector:wbxml"
+#: Namespace used for EASProbe's own annotations in XML (never sent on the wire).
+ANNOTATION_NS = "urn:easprobe:wbxml"
 #: Namespace used for tokens that could not be resolved when decoding leniently.
-UNKNOWN_NS = "urn:eas-inspector:unknown"
+UNKNOWN_NS = "urn:easprobe:unknown"
 
 # Alternative spellings that appear in the specifications or in the wild.
 # [MS-ASWBXML] calls code page 16 "Gal" while [MS-ASCMD] 2.2.4 uses "GAL";
@@ -131,6 +131,6 @@ PREFERRED_PREFIXES: dict[str, str] = {
     "Notes": "notes",
     "RightsManagement": "rm",
     "Find": "find",
-    INSPECTOR_NS: "wbxml",
+    ANNOTATION_NS: "wbxml",
     UNKNOWN_NS: "unknown",
 }

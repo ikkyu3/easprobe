@@ -1,4 +1,4 @@
-# EAS Inspector profile (TOML), used with --config. Command-line options override it.
+# EASProbe profile (TOML), used with --config. Command-line options override it.
 # Secrets are not allowed here; point to files that hold them instead.
 
 url = "https://mail.lab.example/Microsoft-Server-ActiveSync"
@@ -7,7 +7,7 @@ auth = "basic"                 # basic | ntlm | bearer | none
 # domain = "LAB"
 password_file = "~/.eas-pw"   # first line = password, file mode 0600
 device_id = "LABTEST0001"      # a test DeviceId you manage (1-32 letters/digits)
-device_type = "EASInspector"
+device_type = "EASProbe"
 protocol_version = "auto"      # auto | 14.0 | 14.1 | 16.0 | 16.1
 query_format = "plain"         # plain | base64
 

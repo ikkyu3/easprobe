@@ -9,13 +9,13 @@ from urllib.parse import unquote
 
 import pytest
 
-from eas_inspector.client import choose_version, parse_csv_header
-from eas_inspector.commands import folders, misc, provision, sendmail, sync
-from eas_inspector.errors import ProtocolError, UsageError
-from eas_inspector.query import EASQuery, build_base64, build_plain, build_query, parse_query
-from eas_inspector.session import DeviceState
-from eas_inspector.status import analyze, interpret, needs_provisioning
-from eas_inspector.wbxml import decode, encode
+from easprobe.client import choose_version, parse_csv_header
+from easprobe.commands import folders, misc, provision, sendmail, sync
+from easprobe.errors import ProtocolError, UsageError
+from easprobe.query import EASQuery, build_base64, build_plain, build_query, parse_query
+from easprobe.session import DeviceState
+from easprobe.status import analyze, interpret, needs_provisioning
+from easprobe.wbxml import decode, encode
 
 # [MS-ASHTTP] 4.2 example: base64 encoded query value.
 SPEC_B64 = "jAAJBAp2MTQwRGV2aWNlAApTbWFydFBob25l"
@@ -390,7 +390,7 @@ def test_password_settings_when_a_password_is_required(name: str, value: str, ve
 
 
 def test_every_policy_setting_has_a_description() -> None:
-    from eas_inspector.wbxml.codepages import page_for_namespace
+    from easprobe.wbxml.codepages import page_for_namespace
 
     page = page_for_namespace("Provision")
     assert page is not None

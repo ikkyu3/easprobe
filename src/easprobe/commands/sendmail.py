@@ -37,8 +37,8 @@ def build_mime(*, to: list[str], subject: str, body: str, sender: str | None = N
     msg["To"] = ", ".join(to)
     msg["Subject"] = subject
     msg["Date"] = formatdate(localtime=False, usegmt=True)
-    msg["Message-ID"] = make_msgid(domain="eas-inspector.invalid")
-    msg["X-Mailer"] = "EAS-Inspector"
+    msg["Message-ID"] = make_msgid(domain="easprobe.invalid")
+    msg["X-Mailer"] = "EASProbe"
     msg.set_content(body)
     return msg.as_bytes(policy=msg.policy.clone(linesep="\r\n"))
 

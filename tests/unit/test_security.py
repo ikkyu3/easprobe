@@ -15,12 +15,12 @@ from pathlib import Path
 
 import pytest
 
-from eas_inspector import masking
-from eas_inspector.auth import AuthConfig, BearerAuth, build_auth, parse_www_authenticate
-from eas_inspector.certificates import load_client_certificate
-from eas_inspector.config import Settings, apply_mapping, load_profile, validate_device_id
-from eas_inspector.credentials import Secret, SecretSources, get_password
-from eas_inspector.errors import (
+from easprobe import masking
+from easprobe.auth import AuthConfig, BearerAuth, build_auth, parse_www_authenticate
+from easprobe.certificates import load_client_certificate
+from easprobe.config import Settings, apply_mapping, load_profile, validate_device_id
+from easprobe.credentials import Secret, SecretSources, get_password
+from easprobe.errors import (
     CertificateError,
     ConfigError,
     CredentialError,
@@ -28,13 +28,13 @@ from eas_inspector.errors import (
     SafetyError,
     StateError,
 )
-from eas_inspector.evidence import EvidenceRecord, EvidenceRecorder
-from eas_inspector.httpmsg import load_capture, parse_burp_xml, parse_http
-from eas_inspector.safety import ALLOW, BLOCK, CONFIRM, classify, enforce
-from eas_inspector.session import StateStore, generate_device_id
-from eas_inspector.tlsutil import classify_ssl_error, make_ssl_context
-from eas_inspector.transport import HttpExchange
-from eas_inspector.wbxml import decode, parse_xml
+from easprobe.evidence import EvidenceRecord, EvidenceRecorder
+from easprobe.httpmsg import load_capture, parse_burp_xml, parse_http
+from easprobe.safety import ALLOW, BLOCK, CONFIRM, classify, enforce
+from easprobe.session import StateStore, generate_device_id
+from easprobe.tlsutil import classify_ssl_error, make_ssl_context
+from easprobe.transport import HttpExchange
+from easprobe.wbxml import decode, parse_xml
 
 posix_only = pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
 
@@ -143,7 +143,7 @@ def test_safety_confirm_required_for_state_changes() -> None:
 def test_device_id_validation() -> None:
     validate_device_id("ABC123")
     validate_device_id(generate_device_id())
-    assert len(generate_device_id()) == 32 and generate_device_id().startswith("EASI")
+    assert len(generate_device_id()) == 32 and generate_device_id().startswith("EASP")
     for bad in ("", "a" * 33, "has-dash", "ümlaut", "a b"):
         with pytest.raises(ConfigError):
             validate_device_id(bad)
@@ -206,9 +206,9 @@ def test_password_file_and_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     f.write_text("from-file\nignored\n")
     f.chmod(0o600)
     assert get_password(SecretSources(password_file=str(f)), username="u").reveal() == "from-file"
-    monkeypatch.setenv("EAS_INSPECTOR_PASSWORD", "from-env")
+    monkeypatch.setenv("EASPROBE_PASSWORD", "from-env")
     assert get_password(SecretSources(interactive=False), username="u").reveal() == "from-env"
-    monkeypatch.delenv("EAS_INSPECTOR_PASSWORD")
+    monkeypatch.delenv("EASPROBE_PASSWORD")
     with pytest.raises(CredentialError):
         get_password(SecretSources(interactive=False), username="u")
     assert get_password(SecretSources(interactive=False), username="u", required=False) is None
@@ -469,7 +469,7 @@ def test_redact_url() -> None:
 
 @posix_only
 def test_cli_output_files_are_owner_only(tmp_path: Path) -> None:
-    from eas_inspector.cli import main
+    from easprobe.cli import main
 
     xml = tmp_path / "in.xml"
     xml.write_text("<FolderSync xmlns='FolderHierarchy'><SyncKey>0</SyncKey></FolderSync>")

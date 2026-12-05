@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 
 from ..errors import WBXMLEncodeError
 from . import constants as C
-from .codepages import INSPECTOR_NS, UNKNOWN_NS, lookup_tag, page_for_namespace
+from .codepages import ANNOTATION_NS, UNKNOWN_NS, lookup_tag, page_for_namespace
 from .decoder import OPAQUE_ATTR
 from .xmlio import STRING_ATTR
 
@@ -74,13 +74,13 @@ class _Encoder:
         if page_for_namespace(ns) is None:
             raise WBXMLEncodeError(
                 f"Namespace {ns!r} of <{local}> at {path} is not an ActiveSync code page",
-                hint="Valid namespaces: AirSync, FolderHierarchy, Provision, Settings, ... (see 'eas-inspector codepages').",
+                hint="Valid namespaces: AirSync, FolderHierarchy, Provision, Settings, ... (see 'easprobe codepages').",
             )
         page = page_for_namespace(ns)
         assert page is not None
         tag = lookup_tag(ns, local)
         if tag is None:
-            hint = "Check the spelling against [MS-ASWBXML] or run 'eas-inspector codepages --namespace NS'."
+            hint = "Check the spelling against [MS-ASWBXML] or run 'easprobe codepages --namespace NS'."
             near = page.by_lower_name.get(local.lower())
             if near is not None:
                 hint = f"Tag names are case-sensitive: did you mean <{near.name}>?"
@@ -90,8 +90,8 @@ class _Encoder:
         for attr in elem.attrib:
             if attr not in (OPAQUE_ATTR, STRING_ATTR):
                 a_ns, a_local = _split(attr)
-                if a_ns == INSPECTOR_NS:
-                    raise WBXMLEncodeError(f"Unknown inspector attribute {a_local!r} on {here}")
+                if a_ns == ANNOTATION_NS:
+                    raise WBXMLEncodeError(f"Unknown annotation attribute {a_local!r} on {here}")
                 raise WBXMLEncodeError(f"Attribute {attr!r} on {here}: ActiveSync WBXML does not encode XML attributes")
 
         opaque_mode = elem.get(OPAQUE_ATTR)

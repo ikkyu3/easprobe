@@ -3,14 +3,14 @@ requires = ["setuptools>=69", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "eas-inspector"
+name = "easprobe"
 version = "0.1.0"
 description = "Exchange ActiveSync (EAS) protocol inspection, WBXML codec and connectivity assessment tool for authorized testing"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
-authors = [{ name = "EAS Inspector contributors" }]
+authors = [{ name = "EASProbe contributors" }]
 keywords = ["activesync", "exchange", "wbxml", "eas", "security-testing", "pentest"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -47,17 +47,17 @@ dev = [
 ]
 
 [project.scripts]
-eas-inspector = "eas_inspector.cli:main"
+easprobe = "easprobe.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/OWNER/eas-inspector"
-Issues = "https://github.com/OWNER/eas-inspector/issues"
+Homepage = "https://github.com/ikkyu3/easprobe"
+Issues = "https://github.com/ikkyu3/easprobe/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-eas_inspector = ["py.typed"]
+easprobe = ["py.typed"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -81,7 +81,7 @@ ignore = ["S101", "S603", "S607", "RUF001", "RUF002", "RUF003", "E501"]
 [tool.mypy]
 python_version = "3.11"
 strict = true
-files = ["src/eas_inspector"]
+files = ["src/easprobe"]
 
 [[tool.mypy.overrides]]
 module = ["requests_ntlm.*", "defusedxml.*", "spnego.*"]

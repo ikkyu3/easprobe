@@ -41,7 +41,7 @@ The examples below use `--config lab.toml`. In that file, set:
 ## 3. Check TLS and the endpoint (no credentials)
 
 ```bash
-eas-inspector connect --config lab.toml
+easprobe connect --config lab.toml
 ```
 
 Look at:
@@ -59,11 +59,11 @@ If `connect` reports `Client cert requested: yes`, or a later command fails with
 certificate error:
 
 ```bash
-eas-inspector cert-info --client-cert device.p12
+easprobe cert-info --client-cert device.p12
 ```
 
 ```bash
-eas-inspector connect --config lab.toml --client-cert device.p12
+easprobe connect --config lab.toml --client-cert device.p12
 ```
 
 The password for an encrypted key or PKCS#12 file is prompted for. You can also pass it with
@@ -73,7 +73,7 @@ certificate-only logon. See [client-certificates.md](client-certificates.md).
 ## 5. Confirm it is ActiveSync and list commands
 
 ```bash
-eas-inspector options --config lab.toml
+easprobe options --config lab.toml
 ```
 
 A correct endpoint returns `MS-ASProtocolVersions` (for example `14.0, 14.1, 16.0, 16.1`) and
@@ -85,7 +85,7 @@ An OPTIONS response alone does not prove access to the mailbox.
 ## 6. Authentication and mailbox access
 
 ```bash
-eas-inspector auth --mailbox-check --config lab.toml
+easprobe auth --mailbox-check --config lab.toml
 ```
 
 | Result | Meaning |
@@ -101,14 +101,14 @@ eas-inspector auth --mailbox-check --config lab.toml
 ## 7. Device policy (Provision)
 
 ```bash
-eas-inspector provision --config lab.toml
+easprobe provision --config lab.toml
 ```
 
 The policy table lists every setting, its value and what it means. Each setting is marked as one
 of:
 
 - `satisfied`;
-- `unmet`, which EAS Inspector cannot honestly claim (for example a device password or storage
+- `unmet`, which EASProbe cannot honestly claim (for example a device password or storage
   encryption);
 - `not-applicable`;
 - `informational`.
@@ -116,31 +116,32 @@ of:
 Without `--acknowledge` only the policy is retrieved.
 
 ```bash
-eas-inspector provision --acknowledge --config lab.toml
+easprobe provision --acknowledge --config lab.toml
 ```
 
-The acknowledgement says `1` (applied) only when nothing is unmet, otherwise `3` (not applied). What
-happens next is the finding:
+The acknowledgement says `1` (applied) only when nothing is unmet, otherwise `3` (not applied). The
+server's answer is recorded as it was observed; a PolicyKey alone does not show that mailbox
+commands will be accepted, so check that with `folders` (step 8).
 
-| Server behaviour | Interpretation |
-|---|---|
-| Final PolicyKey issued after Status 1 | Policy satisfied; mailbox commands allowed |
-| Final PolicyKey issued after Status 3 | The server does not enforce its policy for this device (reported as a finding) |
-| Status 139/141/145 or later 142/144 | The policy is enforced; clients that cannot comply are refused. This is not an authentication failure |
-| Remote wipe directive | Stop. EAS Inspector never acknowledges wipes. Contact the administrator |
+| Observed response | What it shows | What to confirm |
+|---|---|---|
+| Final PolicyKey after Status 1 | Provisioning completed | Run `folders` |
+| Final PolicyKey after Status 3 | The server admits a client that reported it did not apply the policy. Exchange's `AllowNonProvisionableDevices` defaults to `$true`, so this can be the intended configuration | Run `folders`; ask the administrator which policy applies and whether this is intended |
+| Status 139/141/145, or later 142/144 | The server refuses clients that cannot apply the policy. This is not an authentication failure | Policy settings listed as unmet |
+| Remote wipe directive | - | Stop. EASProbe never acknowledges wipes. Contact the administrator |
 
 ## 8. Synchronise the test mailbox (read only)
 
 ```bash
-eas-inspector folders --config lab.toml
+easprobe folders --config lab.toml
 ```
 
 ```bash
-eas-inspector sync --folder Inbox --config lab.toml
+easprobe sync --folder Inbox --config lab.toml
 ```
 
 ```bash
-eas-inspector fetch --folder Inbox --server-id 1:1 --show-body --config lab.toml
+easprobe fetch --folder Inbox --server-id 1:1 --show-body --config lab.toml
 ```
 
 Subjects and senders are masked unless `--unmask` is given. `sync` only downloads changes; it never
@@ -151,7 +152,7 @@ command again, or use `--reset`.
 A test message, which is a state change:
 
 ```bash
-eas-inspector send-mail --to testuser2@lab.example --subject "EAS test" --config lab.toml
+easprobe send-mail --to testuser2@lab.example --subject "EAS test" --config lab.toml
 ```
 
 The command asks for confirmation; `--confirm` skips the question.
@@ -159,15 +160,15 @@ The command asks for confirmation; `--confirm` skips the question.
 ## 9. Analyse WBXML
 
 ```bash
-eas-inspector decode response.wbxml --annotate --status
+easprobe decode response.wbxml --annotate --status
 ```
 
 ```bash
-eas-inspector inspect saved-items.xml
+easprobe inspect saved-items.xml
 ```
 
 `decode --status` explains every EAS Status. `--annotate` prints each WBXML token with its offset.
-Convert edited XML back with `eas-inspector encode file.xml -o file.wbxml`.
+Convert edited XML back with `easprobe encode file.xml -o file.wbxml`.
 
 ## 10. With Burp Suite
 
@@ -187,7 +188,7 @@ See [burp.md](burp.md).
 ## 11. Keep evidence
 
 ```bash
-eas-inspector folders --config lab.toml --evidence-dir ./evidence
+easprobe folders --config lab.toml --evidence-dir ./evidence
 ```
 
 Each run creates `evidence/run-<timestamp>/` containing:
@@ -233,5 +234,5 @@ Remove the test device partnership on the server (step 13 of
 [live-exchange-validation.md](live-exchange-validation.md)). Delete local state with:
 
 ```bash
-eas-inspector state reset --config lab.toml
+easprobe state reset --config lab.toml
 ```

@@ -26,7 +26,7 @@ class ErrorCategory(StrEnum):
     USAGE = "usage"
 
 
-class EASInspectorError(Exception):
+class EASProbeError(Exception):
     """Base class for all errors raised by this package."""
 
     category: ErrorCategory = ErrorCategory.PROTOCOL
@@ -42,35 +42,35 @@ class EASInspectorError(Exception):
         return self.message
 
 
-class ConfigError(EASInspectorError):
+class ConfigError(EASProbeError):
     category = ErrorCategory.CONFIG
 
 
-class CredentialError(EASInspectorError):
+class CredentialError(EASProbeError):
     category = ErrorCategory.CREDENTIALS
 
 
-class CertificateError(EASInspectorError):
+class CertificateError(EASProbeError):
     category = ErrorCategory.CERTIFICATE
 
 
-class NetworkError(EASInspectorError):
+class NetworkError(EASProbeError):
     category = ErrorCategory.NETWORK
 
 
-class ProxyError(EASInspectorError):
+class ProxyError(EASProbeError):
     category = ErrorCategory.PROXY
 
 
-class TLSError(EASInspectorError):
+class TLSError(EASProbeError):
     category = ErrorCategory.TLS
 
 
-class AuthenticationError(EASInspectorError):
+class AuthenticationError(EASProbeError):
     category = ErrorCategory.AUTHENTICATION
 
 
-class WBXMLError(EASInspectorError):
+class WBXMLError(EASProbeError):
     category = ErrorCategory.WBXML
 
 
@@ -86,27 +86,27 @@ class WBXMLEncodeError(WBXMLError):
     pass
 
 
-class XMLInputError(EASInspectorError):
+class XMLInputError(EASProbeError):
     category = ErrorCategory.XML
 
 
-class StateError(EASInspectorError):
+class StateError(EASProbeError):
     category = ErrorCategory.STATE
 
 
-class SafetyError(EASInspectorError):
+class SafetyError(EASProbeError):
     """An operation was refused by a safety guard."""
 
     category = ErrorCategory.SAFETY
 
 
-class LimitExceededError(EASInspectorError):
+class LimitExceededError(EASProbeError):
     category = ErrorCategory.LIMIT
 
 
-class ProtocolError(EASInspectorError):
+class ProtocolError(EASProbeError):
     category = ErrorCategory.PROTOCOL
 
 
-class UsageError(EASInspectorError):
+class UsageError(EASProbeError):
     category = ErrorCategory.USAGE

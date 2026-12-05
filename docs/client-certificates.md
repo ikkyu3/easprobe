@@ -2,7 +2,7 @@
 
 Exchange on-premises can require a TLS client certificate either in IIS (the
 `Microsoft-Server-ActiveSync` virtual directory's *SSL Settings*: Ignore / Accept / Require) or in
-a device in front of it (load balancer, reverse proxy, WAF). EAS Inspector can present a client
+a device in front of it (load balancer, reverse proxy, WAF). EASProbe can present a client
 certificate with any HTTP authentication method, including none (`--auth none`).
 
 ## Supported formats
@@ -17,13 +17,13 @@ Extra certificates in the PEM file or PKCS#12 bundle are sent as the chain. The 
 certificate whose public key matches the private key; a mismatch is an error.
 
 Passwords for encrypted keys and PKCS#12 files are read from `--cert-password-file`, the
-`EAS_INSPECTOR_CERT_PASSWORD` environment variable, or an interactive prompt (never from an
+`EASPROBE_CERT_PASSWORD` environment variable, or an interactive prompt (never from an
 argument).
 
 Inspect a file offline:
 
 ```bash
-eas-inspector cert-info --client-cert device.p12
+easprobe cert-info --client-cert device.p12
 ```
 
 This prints subject, issuer, serial, validity, SHA-256 fingerprint, key type, SANs and whether the
@@ -32,20 +32,20 @@ for an EKU without `clientAuth`.
 
 ## How the key is handed to OpenSSL
 
-Python's `ssl` module can only load a key from a file. EAS Inspector writes the key to a temporary
+Python's `ssl` module can only load a key from a file. EASProbe writes the key to a temporary
 directory created with mode 0700. The file has mode 0600 and holds the key **encrypted with a
 random one-time passphrase**. It is deleted as soon as OpenSSL has loaded it. The unencrypted key
 never touches the disk.
 
 ## Detecting whether the server asks for a certificate
 
-`eas-inspector connect` reports `Client cert requested: yes/no/unknown` and the phase:
+`easprobe connect` reports `Client cert requested: yes/no/unknown` and the phase:
 
 - `handshake`: the server sent a TLS `CertificateRequest` in the initial handshake (typical for
   "Require" on a TLS-terminating device, or for TLS 1.3 servers that request it up front).
 - `after-http-request`: the request came only after the HTTP request was sent. This happens when
   IIS renegotiates (TLS 1.2, per-virtual-directory client certificate settings) or uses TLS 1.3
-  post-handshake authentication. EAS Inspector sends one unauthenticated `OPTIONS` request over the
+  post-handshake authentication. EASProbe sends one unauthenticated `OPTIONS` request over the
   probe connection to trigger this case.
 
 Detection uses CPython's (private) `SSLContext._msg_callback` hook to observe handshake messages.

@@ -1,6 +1,6 @@
 # Installation
 
-EAS Inspector needs Python 3.11 or later and four runtime dependencies, which pip installs
+EASProbe needs Python 3.11 or later and four runtime dependencies, which pip installs
 automatically:
 
 | Package | Purpose |
@@ -25,7 +25,7 @@ sudo apt install -y pipx
 ```
 
 ```bash
-git clone https://github.com/<owner>/eas-inspector.git && cd eas-inspector
+git clone https://github.com/ikkyu3/easprobe.git && cd easprobe
 ```
 
 ```bash
@@ -39,7 +39,7 @@ pipx ensurepath
 Open a new shell, then check the installation:
 
 ```bash
-eas-inspector --version
+easprobe --version
 ```
 
 ### Virtual environment
@@ -70,15 +70,15 @@ described below are skipped; protect the state and evidence directories with NTF
 
 | What | Default location | Permissions |
 |---|---|---|
-| Protocol state (PolicyKey, SyncKeys, folder list, DeviceId) | `$XDG_STATE_HOME/eas-inspector`, or `~/.local/state/eas-inspector`; `%LOCALAPPDATA%\eas-inspector\state` on Windows | directory 0700, files 0600 |
+| Protocol state (PolicyKey, SyncKeys, folder list, DeviceId) | `$XDG_STATE_HOME/easprobe`, or `~/.local/state/easprobe`; `%LOCALAPPDATA%\easprobe\state` on Windows | directory 0700, files 0600 |
 | Evidence | only written with `--evidence-dir DIR`, as `DIR/run-<UTC timestamp>/` | directory 0700, files 0600 |
 | Files written by `encode -o`, `decode -o`, `request --save-response`, `inspect --extract` | the path you give | files 0600 |
 
 `--state-dir` overrides the state location, and `--no-state` disables saving. State files never
-contain passwords or cookies. `eas-inspector state list` shows what is stored, and
-`eas-inspector state reset --url URL -u USER` deletes the state for one target.
+contain passwords or cookies. `easprobe state list` shows what is stored, and
+`easprobe state reset --url URL -u USER` deletes the state for one target.
 
-Password and certificate-password files should be mode 0600. EAS Inspector warns when such a file
+Password and certificate-password files should be mode 0600. EASProbe warns when such a file
 is readable by group or others.
 
 ## Client certificates on Kali
@@ -93,7 +93,7 @@ encryption formats are supported:
 Check that a file loads before you connect:
 
 ```bash
-eas-inspector cert-info --client-cert ~/certs/device.p12
+easprobe cert-info --client-cert ~/certs/device.p12
 ```
 
 Keep certificate files out of shared directories (`chmod 600`). See
@@ -102,10 +102,10 @@ Keep certificate files out of shared directories (`chmod 600`). See
 ## Uninstalling
 
 ```bash
-pipx uninstall eas-inspector
+pipx uninstall easprobe
 ```
 
-The state directory (`~/.local/state/eas-inspector`) and any evidence directories are not removed
+The state directory (`~/.local/state/easprobe`) and any evidence directories are not removed
 automatically. Delete them yourself once the engagement's data retention rules allow it. Also remove
 the test device partnership on the Exchange server (see
 [live-exchange-validation.md](live-exchange-validation.md), step 13).

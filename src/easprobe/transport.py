@@ -104,7 +104,7 @@ class TransportOptions:
     max_retries: int = 0
     request_delay: float = 0.5
     max_response_bytes: int = 32 * 1024 * 1024
-    user_agent: str = "EAS-Inspector/0.1"
+    user_agent: str = "EASProbe/0.1"
 
 
 class Transport:
@@ -133,7 +133,7 @@ class Transport:
         if origin_of(url) != self.base_origin:
             raise SafetyError(
                 f"Refusing to send a request to {url}: it is not the configured endpoint origin",
-                hint="EAS Inspector only talks to the single endpoint given with --url.",
+                hint="EASProbe only talks to the single endpoint given with --url.",
             )
 
     def _consume_budget(self) -> None:
@@ -256,7 +256,7 @@ class Transport:
                 absolute = urljoin(url, loc)
                 ex.redirect_location = absolute
                 ex.redirect_cross_origin = origin_of(absolute) != self.base_origin
-                ex.note = "Redirect not followed (EAS Inspector never follows redirects automatically)"
+                ex.note = "Redirect not followed (EASProbe never follows redirects automatically)"
         return ex
 
     def close(self) -> None:

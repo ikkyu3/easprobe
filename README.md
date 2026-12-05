@@ -1,51 +1,65 @@
-# EAS Inspector
+# EASProbe
 
 [日本語](README.ja.md)
 
-EAS Inspector is a command-line client for testing and analysing Exchange ActiveSync (EAS)
-endpoints during authorised security assessments. It performs the ActiveSync handshake step by
-step, including:
+## Overview
 
-- TLS checks;
-- OPTIONS;
-- authentication;
-- provisioning;
-- FolderSync and Sync;
-- Autodiscover.
+EASProbe is a command-line tool for inspecting and troubleshooting Microsoft Exchange ActiveSync
+(EAS) communications. It supports WBXML encoding and decoding, client certificate authentication,
+protocol inspection, and mailbox synchronization testing.
 
-It reports HTTP and EAS status separately and explains failures. It also includes an offline WBXML
-encoder/decoder for traffic captured with Burp Suite or other tools.
+It is intended for authorised security assessments and troubleshooting of servers you are allowed
+to test. Commands that send POST requests create an ActiveSync device partnership for the test
+account; administrators can see it.
 
-**Status:** 0.1.0, unreleased. Tested against a local mock server and against examples from the
-Microsoft specifications. **It has not yet been run against a real Exchange server.** See
-[Verification status](#verification-status).
+Version 0.1.0 is unreleased. The implementation has been tested against a local mock server and
+against examples from the Microsoft specifications. **It has not been tested against a real
+Exchange server or with Burp Suite.** See [Compatibility and Limitations](#compatibility-and-limitations).
 
-Use it only on systems you are authorised to test. POST commands create an ActiveSync device
-partnership for the test account, and administrators can see it.
+## Features
+
+- Connection checks:
+  - TLS version and server certificate;
+  - client-certificate requests;
+  - offered authentication schemes.
+- OPTIONS, Provision, FolderSync, Sync (read only), GetItemEstimate, Settings, ItemOperations Fetch,
+  SendMail and Autodiscover, for protocol versions 14.0, 14.1, 16.0 and 16.1.
+- Authentication with Basic, NTLM (with channel binding), a bearer token you supply, or a client
+  certificate alone. Each can be combined with a TLS client certificate in PEM, CRT+KEY or PKCS#12
+  format.
+- Policy retrieval with a per-setting assessment. The acknowledgement only claims compliance when
+  every setting is met (Status 1); otherwise it sends Status 3.
+- HTTP status and EAS `Status` reported separately. Failures list what was observed apart from
+  possible causes, which are not verified.
+- Offline WBXML encoder/decoder covering all [MS-ASWBXML] code pages, and analysis of raw HTTP
+  messages and Burp "Save items" files.
+- Safety limits:
+  - a single target host, with redirects never followed;
+  - a request limit, pacing and timeouts;
+  - confirmation for state changes;
+  - deletion and remote-wipe acknowledgement refused.
+- Output masked by default: credentials, cookies, message content and personal data. Optional
+  evidence files are written with owner-only permissions.
 
 ## Installation
 
-Python 3.11 or later is required. The package is not on PyPI yet, so install from a checkout:
+Python 3.11 or later is required. EASProbe is not on PyPI; install it from the repository:
 
 ```bash
-git clone https://github.com/<owner>/eas-inspector.git
-```
-
-```bash
-cd eas-inspector
+git clone https://github.com/ikkyu3/easprobe.git && cd easprobe
 ```
 
 ```bash
 pipx install .
 ```
 
-On Kali Linux, install pipx first with `sudo apt install pipx`. Virtual-environment installs,
-file locations and uninstalling are covered in [docs/installation.md](docs/installation.md).
+On Kali Linux, install pipx first with `sudo apt install pipx`. Virtual environments, file locations
+and uninstalling are covered in [docs/installation.md](docs/installation.md).
 
-## Usage
+## Quick Start
 
-Put the test account's password in a file that only you can read. Passwords are never accepted as
-command-line arguments. Without a password file, the tool prompts for the password.
+Store the test account's password in a file only you can read (or omit `--password-file` to be
+prompted). Passwords are not accepted as command-line arguments.
 
 ```bash
 install -m 600 /dev/null ~/.eas-pw && ${EDITOR:-vi} ~/.eas-pw
@@ -55,174 +69,161 @@ install -m 600 /dev/null ~/.eas-pw && ${EDITOR:-vi} ~/.eas-pw
 export EAS_URL=https://mail.lab.example/Microsoft-Server-ActiveSync
 ```
 
-The following commands are listed in the order they are normally used.
+```bash
+easprobe connect --url "$EAS_URL"
+```
 
-1. TLS, certificate and authentication schemes, without sending credentials:
+```bash
+easprobe options --url "$EAS_URL" -u testuser@lab.example --password-file ~/.eas-pw
+```
 
-   ```bash
-   eas-inspector connect --url "$EAS_URL"
-   ```
+```bash
+easprobe auth --mailbox-check --url "$EAS_URL" -u testuser@lab.example --password-file ~/.eas-pw --device-id LABTEST0001
+```
 
-2. Supported protocol versions and commands:
+```bash
+easprobe provision --acknowledge --url "$EAS_URL" -u testuser@lab.example --password-file ~/.eas-pw --device-id LABTEST0001
+```
 
-   ```bash
-   eas-inspector options --url "$EAS_URL" -u testuser@lab.example --password-file ~/.eas-pw
-   ```
+```bash
+easprobe sync --folder Inbox --url "$EAS_URL" -u testuser@lab.example --password-file ~/.eas-pw --device-id LABTEST0001
+```
 
-3. Credentials, plus a FolderSync to confirm mailbox access:
+`sync --folder Inbox` needs the folder list, so run `easprobe folders` with the same options once
+before it.
 
-   ```bash
-   eas-inspector auth --mailbox-check --url "$EAS_URL" -u testuser@lab.example --password-file ~/.eas-pw --device-id LABTEST0001
-   ```
-
-4. Retrieve and assess the device policy, then acknowledge it:
-
-   ```bash
-   eas-inspector provision --acknowledge --url "$EAS_URL" -u testuser@lab.example --password-file ~/.eas-pw --device-id LABTEST0001
-   ```
-
-5. Read the folder list and the Inbox:
-
-   ```bash
-   eas-inspector folders --url "$EAS_URL" -u testuser@lab.example --password-file ~/.eas-pw --device-id LABTEST0001
-   ```
-
-   ```bash
-   eas-inspector sync --folder Inbox --url "$EAS_URL" -u testuser@lab.example --password-file ~/.eas-pw --device-id LABTEST0001
-   ```
-
-Repeated options can go in a TOML profile ([examples/profile.toml](examples/profile.toml)) passed
-with `--config`.
-
-[docs/quickstart-security-assessment.md](docs/quickstart-security-assessment.md) walks through a
-complete assessment.
+Options you repeat can go in a TOML profile ([examples/profile.toml](examples/profile.toml)) passed
+with `--config`. [docs/quickstart-security-assessment.md](docs/quickstart-security-assessment.md)
+walks through a full assessment.
 
 ## Commands
 
 | Command | Purpose | Changes server state |
 |---|---|---|
-| `connect` | TLS version, server certificate, client-certificate request, auth schemes, unauthenticated OPTIONS | no |
-| `options` | `MS-ASProtocolVersions`, `MS-ASProtocolCommands` | no |
+| `connect` | TLS, certificates, authentication schemes, unauthenticated OPTIONS | no |
+| `options` | Supported protocol versions and commands | no |
 | `auth` | Anonymous vs. authenticated OPTIONS; `--mailbox-check` adds a FolderSync | partnership with `--mailbox-check` |
-| `provision` | Retrieve the policy and show which settings this client cannot meet; `--acknowledge` sends the acknowledgement | partnership, policy key |
+| `provision` | Policy retrieval and assessment; `--acknowledge` sends the acknowledgement | partnership, policy key |
 | `folders` | FolderSync | sync state |
-| `sync` | Sync GetChanges for one folder (read only) | sync state |
+| `sync` | Sync GetChanges for one folder | sync state |
 | `estimate` | GetItemEstimate | no |
-| `settings` | Settings UserInformation and Oof Get; `--set-device-info` sends DeviceInformation Set | with `--set-device-info` (confirmation required) |
+| `settings` | Settings UserInformation and Oof Get; `--set-device-info` sends DeviceInformation Set | with `--set-device-info`, after confirmation |
 | `fetch` | ItemOperations Fetch of one item | no |
-| `send-mail` | SendMail, one message, at most 5 recipients | **yes** (confirmation required) |
-| `request` | Send your own XML/WBXML body for an allowed command | depends on the body (checked) |
-| `autodiscover` | Autodiscover against the URL you give; redirects are reported, not followed | no |
-| `encode`, `decode`, `inspect`, `codepages`, `cert-info` | Offline WBXML, capture and certificate tools | no |
-| `state` | List, show or reset the stored protocol state | no |
+| `send-mail` | SendMail, one message, at most 5 recipients | yes, after confirmation |
+| `request` | Your own XML/WBXML body for an allowed command | depends on the body (checked) |
+| `autodiscover` | Autodiscover against the URL you give | no |
+| `encode`, `decode`, `inspect` | Offline WBXML and capture analysis | no |
+| `codepages`, `cert-info`, `state` | Code page tables, certificate details, stored state | no |
 
-Authentication options:
+`easprobe COMMAND --help` lists all options.
 
-- `--auth basic`;
-- `--auth ntlm`, which sends channel-binding tokens by default (`--no-ntlm-cbt` turns them off);
-- `--auth bearer`, with a token you obtain yourself;
-- `--auth none`, for certificate-only authentication.
-
-Each of these can be combined with a TLS client certificate via `--client-cert`, in PEM, CRT+KEY or
-PKCS#12 format.
-
-### Exit codes
+Exit codes:
 
 | Code | Meaning |
 |---|---|
 | 0 | success |
-| 2 | usage or configuration error |
-| 3 | network, proxy, TLS or certificate error |
+| 2 | usage error |
+| 3 | network/TLS error |
 | 4 | HTTP 401/403 |
-| 5 | other HTTP error, or a non-ActiveSync response |
+| 5 | other HTTP error or non-ActiveSync response |
 | 6 | EAS Status error |
 | 7 | WBXML/XML/state error |
 | 8 | refused by the safety checks |
-| 9 | request limit reached |
-| 10 | refused because of the device policy (EAS Status 139–145 or HTTP 449) |
+| 9 | request limit |
+| 10 | refused because of the device policy |
 
-## Output and evidence
+## Client Certificates
 
-Every response is reported with its HTTP status, every EAS `Status` element, and its meaning from
-the specification. An HTTP 200 counts as success only if the body is valid ActiveSync WBXML
-without failing Status values. For failures, the output separates:
+```bash
+easprobe cert-info --client-cert device.p12
+```
 
-- what was observed;
-- possible causes, labelled as unverified;
-- next steps.
+```bash
+easprobe connect --url "$EAS_URL" --client-cert device.p12
+```
 
-Masking is on by default:
+Supported formats:
 
-- `Authorization`, cookie values, NTLM blobs and proxy credentials are removed;
-- message bodies are replaced with their length;
-- addresses, names and subjects are replaced with per-run tokens.
+- PEM with the key in the same file;
+- certificate plus `--client-key`;
+- PKCS#12 (`.p12`/`.pfx`): AES, 3DES and RC2 encryption.
 
-`--evidence-dir DIR` writes JSON, XML and WBXML for each exchange. Directories are created with
-mode 0700 and files with 0600. `--evidence-level full` keeps raw data, including credentials sent
-with Basic authentication, so treat that output as secret.
+Passwords for the key or PKCS#12 file are prompted for, or read from `--cert-password-file`. The key
+reaches OpenSSL through an owner-only temporary file, encrypted with a one-time passphrase.
+`connect` reports whether the server asked for a certificate, during the handshake or after the
+HTTP request. See [docs/client-certificates.md](docs/client-certificates.md).
 
-## Safety limits
+## WBXML Encoding and Decoding
 
-- Requests go only to the scheme, host and port of `--url`. Redirects, HTTP 451 and Autodiscover
-  redirects are reported, never followed.
-- Defaults:
-  - at most 20 requests per run;
-  - 0.5 s between requests;
-  - no retries;
-  - connect timeout 10 s, read timeout 30 s.
-- Deleting items, emptying folders, acknowledging a remote wipe, and commands outside the
-  allow-list are refused.
-- Policy acknowledgement is truthful. The tool sends Status 1 only if it meets every setting,
-  otherwise Status 3. It never claims third-party management.
-- TLS verification is on by default. Proxies from environment variables are ignored.
+```bash
+easprobe decode response.wbxml --annotate --status
+```
 
-## Verification status
+```bash
+easprobe encode request.xml -o request.wbxml --protocol-version 16.1
+```
 
-| Area | Verified with |
-|---|---|
-| WBXML codec | Byte-exact example from [MS-ASWBXML] §3. Every token in the code-page tables checked against the specification. Round trips of the XML examples in [MS-ASCMD]/[MS-ASPROV]. |
-| Requests | Compared with request examples and schemas in [MS-ASCMD] §4/§6 and [MS-ASPROV] §4/§6 |
-| TLS, client certificates, NTLM, proxy, limits | Integration tests with a local TLS server, generated PKI and a CONNECT proxy |
-| Command flows | Integration tests against `tests/mock_eas.py`, a mock written for this project |
-| Platforms | Ubuntu 24.04 (Python 3.11–3.13) and Kali Linux rolling in a container (Python 3.14) |
-| Microsoft Exchange Server | **Not verified.** See [docs/live-exchange-validation.md](docs/live-exchange-validation.md) |
-| Burp Suite | **Not verified.** Only the proxy path was tested, with a plain CONNECT proxy |
+```bash
+easprobe inspect saved-items.xml --extract work --unmask
+```
 
-The design target is protocol versions 14.0, 14.1, 16.0 and 16.1 on Exchange Server 2019. Exchange
-Server Subscription Edition is expected to behave the same way but has not been tested.
+- Round trips are lossless: carriage returns, characters XML cannot represent and OPAQUE data are
+  preserved.
+- XML input is parsed with DTDs and entities disabled.
+- `--protocol-version` warns about tags that [MS-ASWBXML] does not define for that version.
+
+## Burp Suite Integration
+
+```bash
+easprobe folders --url "$EAS_URL" -u testuser@lab.example --password-file ~/.eas-pw --proxy http://127.0.0.1:8080 --ca-bundle burp-ca.pem
+```
+
+- TLS verification stays on. Pass Burp's CA with `--ca-bundle`. Environment proxy variables are
+  ignored.
+- While Burp intercepts, configure client certificates in Burp. Use `--no-ntlm-cbt` for NTLM,
+  because the channel-binding token no longer matches the server.
+- `inspect` decodes Burp "Save items" exports; `--extract` writes each body for editing and
+  re-encoding.
+
+Not yet tested with Burp Suite. See [docs/burp.md](docs/burp.md).
+
+## Compatibility and Limitations
+
+| | Implemented | Tested |
+|---|---|---|
+| EAS 14.0, 14.1, 16.0, 16.1 | yes | mock server and specification examples only |
+| Exchange Server 2019 | design target | **not tested** ([docs/live-exchange-validation.md](docs/live-exchange-validation.md)) |
+| Exchange Server Subscription Edition | expected to match 2019 | **not tested** |
+| Burp Suite | proxy support | **not tested**; plain CONNECT proxy only |
+| Ubuntu 24.04, Python 3.11–3.13 | yes | yes |
+| Kali Linux rolling, Python 3.14 | yes | in the official container image |
+| macOS, Windows | expected to work | not tested |
+
+Not implemented:
+
+- Kerberos/Negotiate and OAuth token acquisition;
+- EAS 2.5/12.x request formats;
+- Ping, Search, attachments, folder changes and multipart responses;
+- following Autodiscover redirects.
+
+Policy settings that apply to a device (password, encryption, camera and so on) are reported as not
+met, because EASProbe does not enforce them. See [docs/limitations.md](docs/limitations.md).
 
 ## Documentation
 
-- [docs/installation.md](docs/installation.md): pipx, venv, Kali Linux, file locations,
-  uninstalling
+- [docs/installation.md](docs/installation.md): installation, Kali Linux, file locations
 - [docs/quickstart-security-assessment.md](docs/quickstart-security-assessment.md): a basic
-  assessment from start to finish
-- [docs/live-exchange-validation.md](docs/live-exchange-validation.md): step-by-step validation
-  against Exchange 2019
-- [docs/burp.md](docs/burp.md): using EAS Inspector with Burp Suite
-- [docs/client-certificates.md](docs/client-certificates.md): certificate formats and detection
-- [docs/limitations.md](docs/limitations.md): what is not supported, known issues
-- [docs/spec-references.md](docs/spec-references.md): specification section for each feature
+  assessment
+- [docs/live-exchange-validation.md](docs/live-exchange-validation.md): validation against Exchange
+  2019
+- [docs/burp.md](docs/burp.md): Burp Suite
+- [docs/client-certificates.md](docs/client-certificates.md): client certificates
+- [docs/limitations.md](docs/limitations.md): limitations and known issues
+- [docs/spec-references.md](docs/spec-references.md): specification sections per feature
 - [docs/testing.md](docs/testing.md): running the tests
-
-## Development
-
-```bash
-pip install -e ".[dev]"
-```
-
-```bash
-pytest
-```
-
-```bash
-ruff check src tests && mypy
-```
-
-See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems as described in
-[SECURITY.md](SECURITY.md).
+- [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), [CHANGELOG.md](CHANGELOG.md)
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Microsoft and Exchange are trademarks of Microsoft Corporation. This
-project is not affiliated with Microsoft.
+MIT License, see [LICENSE](LICENSE). Microsoft and Exchange are trademarks of Microsoft Corporation;
+this project is not affiliated with Microsoft.

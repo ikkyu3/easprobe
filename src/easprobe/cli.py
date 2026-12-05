@@ -1,4 +1,4 @@
-"""Command-line interface for EAS Inspector."""
+"""Command-line interface for EASProbe."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from .commands import misc, provision, sendmail
 from .commands import sync as sync_cmd
 from .config import AUTH_METHODS, EVIDENCE_LEVELS, QUERY_FORMATS, SUPPORTED_PROTOCOL_VERSIONS, TLS_VERSIONS
 from .diagnose import diagnose_http
-from .errors import EASInspectorError, ErrorCategory, SafetyError, UsageError
+from .errors import EASProbeError, ErrorCategory, SafetyError, UsageError
 from .masking import mask_xml, redact_url
 from .render import Printer, exchange_summary, print_diagnosis, print_exchange, print_result, result_json
 from .runtime import Runtime, build_runtime, load_cert, settings_from_args
@@ -97,9 +97,9 @@ def _network_options(p: argparse.ArgumentParser) -> None:
     c.add_argument("--insecure", action="store_true", help="disable TLS certificate verification (diagnosis only)")
     c.add_argument("--tls-min-version", choices=TLS_VERSIONS, help="minimum TLS version (default: OpenSSL default)")
     d = p.add_argument_group("device identity (use a test identity you manage)")
-    d.add_argument("--device-id", help="DeviceId (1-32 alphanumerics); default: random EASI... id stored in state")
-    d.add_argument("--device-type", help="DeviceType (default: EASInspector)")
-    d.add_argument("--user-agent", help="User-Agent header (default: EAS-Inspector/0.1)")
+    d.add_argument("--device-id", help="DeviceId (1-32 alphanumerics); default: random EASP... id stored in state")
+    d.add_argument("--device-type", help="DeviceType (default: EASProbe)")
+    d.add_argument("--user-agent", help="User-Agent header (default: EASProbe/0.1)")
     d.add_argument(
         "--protocol-version",
         choices=["auto", *SUPPORTED_PROTOCOL_VERSIONS],
@@ -129,7 +129,7 @@ def _network_options(p: argparse.ArgumentParser) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="eas-inspector",
+        prog="easprobe",
         description=(
             "Exchange ActiveSync protocol inspection and WBXML tooling.\n"
             "Use only against systems you are explicitly authorised to test."
@@ -192,9 +192,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--show-body", action="store_true")
     sp = add("send-mail", "SendMail: send ONE message to explicitly given test recipient(s) (state change)")
     sp.add_argument("--to", action="append", required=True, metavar="ADDR", help="recipient (repeat, max 5)")
-    sp.add_argument("--subject", default="EAS Inspector test message")
+    sp.add_argument("--subject", default="EASProbe test message")
     body = sp.add_mutually_exclusive_group()
-    body.add_argument("--body", default="This is a test message sent by EAS Inspector.")
+    body.add_argument("--body", default="This is a test message sent by EASProbe.")
     body.add_argument("--body-file", metavar="FILE")
     sp.add_argument("--no-save-in-sent", action="store_true", help="do not set SaveInSentItems")
     sp.add_argument("--confirm", action="store_true", help="confirm sending non-interactively")
@@ -288,7 +288,7 @@ def _resolve_collection(rt: Runtime, args: argparse.Namespace) -> tuple[str, str
     if f is None:
         raise UsageError(
             f"Folder {args.folder!r} not found in stored state (or ambiguous)",
-            hint="Run 'eas-inspector folders' first, or use --collection-id.",
+            hint="Run 'easprobe folders' first, or use --collection-id.",
         )
     return f.server_id, folders_cmd.FOLDER_CLASS.get(f.type)
 
@@ -506,7 +506,7 @@ def cmd_provision(args: argparse.Namespace, p: Printer) -> int:
         parsed = provision.parse_response(res.response_root)
         if parsed.remote_wipe or parsed.account_only_remote_wipe:
             p.line("  !!! The server issued a REMOTE WIPE directive for this DeviceId.")
-            p.line("  !!! EAS Inspector does not acknowledge wipe directives. Stop and contact the administrator.")
+            p.line("  !!! EASProbe does not acknowledge wipe directives. Stop and contact the administrator.")
             p.put("remote_wipe_directive", True)
             return 6
         if not res.ok:
@@ -544,9 +544,9 @@ def cmd_provision(args: argparse.Namespace, p: Printer) -> int:
             },
         )
         if unmet:
-            p.line("  EAS Inspector will not report compliance with these settings. A server that enforces its")
-            p.line("  policy will refuse mailbox commands (EAS Status 139-144); that refusal is a finding,")
-            p.line("  not an authentication failure.")
+            p.line("  EASProbe will not report compliance with these settings. If the server refuses clients")
+            p.line("  that cannot apply its policy, mailbox commands fail with EAS Status 139-144; that is a")
+            p.line("  policy decision, not an authentication failure.")
         if not args.acknowledge:
             p.line("  Policy retrieved only (phase 1). Use --acknowledge to send the acknowledgement (phase 2).")
             return 0
@@ -568,9 +568,20 @@ def cmd_provision(args: argparse.Namespace, p: Printer) -> int:
             rt.state.policy_acknowledged_status = ack_status
             p.kv("Final PolicyKey stored", "yes")
             if ack_status != provision.ACK_SUCCESS:
-                p.line("  ! Finding: the server issued a final PolicyKey although the client reported that it did")
-                p.line("  !   not apply the policy (Status 3). The policy is not enforced for this device.")
-                p.put("policy_enforced", False)
+                review = provision.not_applied_but_accepted()
+                p.line("  Review (Status 3 acknowledgement accepted):")
+                p.line("    Observed:")
+                for item in review.observed:
+                    p.line(f"      - {item}")
+                p.line(f"    Server behaviour: {review.server_behaviour}")
+                p.line("    Possible configuration (not verified):")
+                for item in review.possible_configuration:
+                    p.line(f"      - {item}")
+                p.line("    To confirm with the administrator:")
+                for item in review.administrator_checks:
+                    p.line(f"      - {item}")
+                p.line(f"    Next step: {review.next_step}")
+                p.put("acknowledgement_review", review.as_dict())
             return 0
         p.kv("Final PolicyKey", "not issued")
         if ack.ok:
@@ -584,7 +595,7 @@ def cmd_provision(args: argparse.Namespace, p: Printer) -> int:
 def _device_information(rt: Runtime) -> dict[str, str]:
     return {
         "Model": rt.settings.device_model,
-        "FriendlyName": "EAS Inspector test client",
+        "FriendlyName": "EASProbe test client",
         "OS": rt.settings.device_os,
         "UserAgent": rt.settings.user_agent,
     }
@@ -604,7 +615,7 @@ def _print_policy(p: Printer, assessments: list[provision.Assessment]) -> None:
     unmet = [a for a in assessments if a.verdict == provision.UNMET]
     if unmet:
         p.line("")
-        p.line("  Requirements EAS Inspector does not meet:")
+        p.line("  Requirements EASProbe does not meet:")
         for a in unmet:
             p.line(f"    - {a.name}={shown(a.value)}: {a.reason}" + (f" ({a.section})" if a.section else ""))
 
@@ -686,7 +697,7 @@ def cmd_sync(args: argparse.Namespace, p: Printer) -> int:
                     col.sync_key = "0"
                     p.line("  ! Invalid SyncKey: stored key reset to 0; re-run to re-prime.")
                 if any(s.namespace == "AirSync" and s.value == 12 for s in res.statuses):
-                    p.line("  ! Folder hierarchy changed: run 'eas-inspector folders' first.")
+                    p.line("  ! Folder hierarchy changed: run 'easprobe folders' first.")
                 return _rc(res)
             cols = sync_cmd.parse(res.response_root)
             if not cols:
@@ -754,7 +765,7 @@ def cmd_estimate(args: argparse.Namespace, p: Printer) -> int:
         if col.sync_key == "0":
             raise UsageError(
                 "GetItemEstimate needs a primed sync state for this collection",
-                hint="Run 'eas-inspector sync' for the folder first (MS-ASCMD: Status 3 'not primed').",
+                hint="Run 'easprobe sync' for the folder first (MS-ASCMD: Status 3 'not primed').",
             )
         version = rt.client.protocol_version()
         req = misc.build_estimate(cid, col.sync_key, version=version, eas_class=eas_class, filter_type=args.filter_type)
@@ -925,7 +936,7 @@ def cmd_autodiscover(args: argparse.Namespace, p: Printer) -> int:
         if ex.status_code == 200 and ex.response_body.lstrip()[:1] == b"<":
             try:
                 resp_root = parse(ex.response_body)
-            except EASInspectorError as exc:
+            except EASProbeError as exc:
                 problem = f"Response is not well-formed XML: {exc}"
         elif ex.status_code == 200:
             problem = "HTTP 200 but the body is not XML"
@@ -977,7 +988,7 @@ def cmd_autodiscover(args: argparse.Namespace, p: Printer) -> int:
             p.kv("Message", res.error_message)
             p.kv("DebugData", res.debug_data)
         if res.mobilesync_urls:
-            p.line("  Next: run 'eas-inspector options --url <MobileSync URL>' if that endpoint is in scope.")
+            p.line("  Next: run 'easprobe options --url <MobileSync URL>' if that endpoint is in scope.")
         p.put(
             "autodiscover",
             {
@@ -1089,7 +1100,7 @@ def cmd_inspect(args: argparse.Namespace, p: Printer) -> int:
                         "device_type": q.device_type,
                         "protocol_version": q.protocol_version,
                     }
-                except EASInspectorError as exc:
+                except EASProbeError as exc:
                     p.line(f"    ! query not parsed: {exc}")
             for k, v in mask_headers(r.headers):
                 if p.verbose:
@@ -1140,7 +1151,7 @@ def _inspect_body(
         return
     try:
         res = decode(body)
-    except EASInspectorError as exc:
+    except EASProbeError as exc:
         p.line(f"    ! {which} WBXML decode error: {exc}")
         entry[f"{which}_error"] = str(exc)
         return
@@ -1166,7 +1177,7 @@ def _inspect_body(
             for pol in parsed.policies:
                 if pol.settings:
                     unmet = [a for a in provision.assess_policy(pol.settings) if a.verdict == provision.UNMET]
-                    p.line(f"    Policy: {len(pol.settings)} settings, {len(unmet)} not satisfiable by EAS Inspector")
+                    p.line(f"    Policy: {len(pol.settings)} settings, {len(unmet)} not satisfiable by EASProbe")
     elif command:
         v = classify(command, res.root)
         p.line(
@@ -1294,7 +1305,7 @@ def main(argv: list[str] | None = None) -> int:
         rc = COMMANDS[args.command](args, p)
         p.flush_json()
         return rc
-    except EASInspectorError as exc:
+    except EASProbeError as exc:
         p.put(
             "error",
             {"category": exc.category.value, "message": exc.message, "possible_causes": exc.causes, "hint": exc.hint},

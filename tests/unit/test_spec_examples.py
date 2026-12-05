@@ -8,14 +8,14 @@ from __future__ import annotations
 
 import pytest
 
-from eas_inspector.client import EASClient
-from eas_inspector.commands import autodiscover, folders, misc, provision, sync
-from eas_inspector.diagnose import diagnose_result
-from eas_inspector.query import parse_query
-from eas_inspector.safety import ALLOW, BLOCK, CONFIRM, classify
-from eas_inspector.status import analyze, needs_provisioning
-from eas_inspector.transport import HttpExchange
-from eas_inspector.wbxml import encode, parse_xml
+from easprobe.client import EASClient
+from easprobe.commands import autodiscover, folders, misc, provision, sync
+from easprobe.diagnose import diagnose_result
+from easprobe.query import parse_query
+from easprobe.safety import ALLOW, BLOCK, CONFIRM, classify
+from easprobe.status import analyze, needs_provisioning
+from easprobe.transport import HttpExchange
+from easprobe.wbxml import encode, parse_xml
 
 
 def same_wbxml(ours: object, spec_xml: str) -> bool:
@@ -33,7 +33,7 @@ def test_ashttp_plain_and_base64_request_lines_are_equivalent() -> None:
         assert getattr(plain, attr) == getattr(b64, attr)
 
 
-# --- [MS-ASCMD] section 4 requests built by EAS Inspector ---------------------------------
+# --- [MS-ASCMD] section 4 requests built by EASProbe ---------------------------------
 
 
 def test_foldersync_initial_request_matches_ascmd_4_4_1() -> None:
@@ -61,7 +61,7 @@ def test_getitemestimate_request_matches_ascmd_4_9_1() -> None:
 
 
 def test_itemoperations_fetch_matches_ascmd_4_10_1_1() -> None:
-    # The spec example also sends airsyncbase:AllOrNone=0, which is the default; EAS Inspector omits it.
+    # The spec example also sends airsyncbase:AllOrNone=0, which is the default; EASProbe omits it.
     spec = (
         '<ItemOperations xmlns:airsync="AirSync" xmlns:airsyncbase="AirSyncBase" xmlns="ItemOperations"><Fetch>'
         "<Store>Mailbox</Store><airsync:CollectionId>7</airsync:CollectionId><airsync:ServerId>7:1</airsync:ServerId>"

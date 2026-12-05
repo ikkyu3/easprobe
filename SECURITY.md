@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Please **do not open a public issue** for security problems in EAS Inspector itself (for example
+Please **do not open a public issue** for security problems in EASProbe itself (for example
 a secret leaking into output, a bypass of the safety checks, or an XML/WBXML parser issue).
 
 Report it privately through GitHub's *Security → Report a vulnerability* (private vulnerability
@@ -32,7 +32,7 @@ Response Center.
 
 ## Responsible use
 
-EAS Inspector is meant for authorised assessments of systems you own or have written permission to
+EASProbe is meant for authorised assessments of systems you own or have written permission to
 test. It deliberately has:
 
 - no features for mass authentication attempts, credential spraying or scanning of multiple

@@ -1,4 +1,4 @@
-# Using EAS Inspector with Burp Suite
+# Using EASProbe with Burp Suite
 
 > **Not verified with Burp Suite.** The proxy code path is tested against a plain HTTP CONNECT
 > proxy that tunnels without decrypting (`tests/proxy_server.py`). Decrypting through Burp, and
@@ -10,9 +10,9 @@
 | | Direct | Through Burp |
 |---|---|---|
 | Command | no `--proxy` | `--proxy http://127.0.0.1:8080 --ca-bundle burp-ca.pem` |
-| TLS session seen by the server | EAS Inspector's | Burp's |
+| TLS session seen by the server | EASProbe's | Burp's |
 | What `connect` reports | the server's TLS and certificate | Burp's TLS and Burp's generated certificate |
-| Client certificate | sent by EAS Inspector (`--client-cert`) | must be configured **in Burp** |
+| Client certificate | sent by EASProbe (`--client-cert`) | must be configured **in Burp** |
 | NTLM channel binding | matches the server's TLS session | does not match; use `--no-ntlm-cbt` |
 | Traffic visible in Burp | no | yes, decrypted (HTTP history) |
 
@@ -34,19 +34,19 @@ openssl x509 -inform der -in burp-ca.der -out burp-ca.pem
 ```
 
 ```bash
-eas-inspector options --proxy http://127.0.0.1:8080 --ca-bundle burp-ca.pem --url https://mail.lab.example/Microsoft-Server-ActiveSync -u testuser@lab.example --password-file ~/.eas-pw
+easprobe options --proxy http://127.0.0.1:8080 --ca-bundle burp-ca.pem --url https://mail.lab.example/Microsoft-Server-ActiveSync -u testuser@lab.example --password-file ~/.eas-pw
 ```
 
 `--ca-bundle` adds the CA to the system trust store; it does not replace it. Use `--insecure` only
-to diagnose a certificate problem. EAS Inspector ignores the `HTTP(S)_PROXY` environment variables,
+to diagnose a certificate problem. EASProbe ignores the `HTTP(S)_PROXY` environment variables,
 so traffic goes through Burp only when `--proxy` is given. Only `http://` proxy URLs (HTTP CONNECT)
 are supported.
 
 ## Client certificates
 
-When Burp intercepts, the server's certificate request goes to Burp, not to EAS Inspector. Add the
+When Burp intercepts, the server's certificate request goes to Burp, not to EASProbe. Add the
 client certificate in Burp under *Settings → Network → TLS → Client TLS certificates*, for the
-target host. Burp accepts PKCS#12 and PEM files. EAS Inspector's `--client-cert` then only matters
+target host. Burp accepts PKCS#12 and PEM files. EASProbe's `--client-cert` then only matters
 if Burp itself asks for a certificate, which it normally does not.
 
 To confirm that the server really requires the certificate, compare `connect` without a proxy:
@@ -60,11 +60,13 @@ NTLM sends a channel-binding token derived from the server certificate it sees (
 Protection for Authentication). Through Burp, that is Burp's certificate, so a server that enforces
 Extended Protection rejects the logon with HTTP 401. Use `--no-ntlm-cbt` when going through Burp.
 
-The difference between the two runs is a finding in itself:
+Comparing the two runs gives an indication only; confirm the IIS and Exchange Extended Protection
+settings with the administrator:
 
-- authentication succeeds directly but fails through Burp unless `--no-ntlm-cbt` is used: Extended
-  Protection is enforced;
-- it succeeds through Burp even without a valid binding: it is not enforced.
+- authentication succeeds directly but fails through Burp unless `--no-ntlm-cbt` is used: consistent
+  with Extended Protection being required;
+- it succeeds through Burp with the token sent: consistent with Extended Protection being off or not
+  required for this path.
 
 Basic authentication and bearer tokens are not affected by interception.
 
@@ -75,7 +77,7 @@ Basic authentication and bearer tokens are not affected by interception.
 Select the items, then *Save items* (keep "Base64-encode requests and responses" enabled), and run:
 
 ```bash
-eas-inspector inspect saved-items.xml
+easprobe inspect saved-items.xml
 ```
 
 For each item, `inspect` shows:
@@ -90,7 +92,7 @@ Personal data is masked unless `--unmask` is given.
 To get the bodies as files:
 
 ```bash
-eas-inspector inspect saved-items.xml --extract work/ --unmask
+easprobe inspect saved-items.xml --extract work/ --unmask
 ```
 
 This writes `NNN-<Command>-request.wbxml` and `.xml`, and the same for responses. The `.wbxml`
@@ -102,7 +104,7 @@ A single body saved from Burp (*Copy to file* on the request or response body) c
 directly:
 
 ```bash
-eas-inspector decode body.bin --annotate --status
+easprobe decode body.bin --annotate --status
 ```
 
 ### Editing and re-encoding
@@ -111,14 +113,14 @@ Edit the XML, then encode it. `--protocol-version` warns about tags that [MS-ASW
 for that version:
 
 ```bash
-eas-inspector encode work/001-FolderSync-request.xml -o edited.wbxml --protocol-version 16.1 --hex
+easprobe encode work/001-FolderSync-request.xml -o edited.wbxml --protocol-version 16.1 --hex
 ```
 
-The result can be pasted into Burp Repeater (*Paste from file*). It can also be sent by EAS
-Inspector through the safety checks:
+The result can be pasted into Burp Repeater (*Paste from file*). It can also be sent by
+EASProbe through the safety checks:
 
 ```bash
-eas-inspector request --cmd FolderSync --wbxml edited.wbxml --url https://mail.lab.example/Microsoft-Server-ActiveSync -u testuser@lab.example --password-file ~/.eas-pw
+easprobe request --cmd FolderSync --wbxml edited.wbxml --url https://mail.lab.example/Microsoft-Server-ActiveSync -u testuser@lab.example --password-file ~/.eas-pw
 ```
 
 `request` decodes the body and encodes it again before sending. For a valid document this produces
@@ -142,5 +144,5 @@ Burp projects and saved items contain everything sent and received in clear text
 - mail content.
 
 Store them like the evidence written with `--evidence-level full`: encrypted, access-restricted,
-and deleted when the engagement ends. EAS Inspector's own console output and default evidence are
+and deleted when the engagement ends. EASProbe's own console output and default evidence are
 masked, but the raw `.wbxml` files written by `inspect --extract` are not.

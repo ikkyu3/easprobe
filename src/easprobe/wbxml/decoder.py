@@ -15,9 +15,9 @@ from dataclasses import dataclass, field
 
 from ..errors import WBXMLDecodeError
 from . import constants as C
-from .codepages import INSPECTOR_NS, PAGES_BY_NUMBER, UNKNOWN_NS, lookup_token
+from .codepages import ANNOTATION_NS, PAGES_BY_NUMBER, UNKNOWN_NS, lookup_token
 
-OPAQUE_ATTR = f"{{{INSPECTOR_NS}}}opaque"
+OPAQUE_ATTR = f"{{{ANNOTATION_NS}}}opaque"
 
 #: Elements whose opaque content is normally text (MIME) and may be shown as text.
 TEXTUAL_OPAQUE_ELEMENTS = frozenset({("ComposeMail", "Mime")})
@@ -121,7 +121,7 @@ def decode(
     """Decode an ActiveSync WBXML document.
 
     :param strict: raise on unknown tokens/code pages instead of emitting
-        placeholder elements in the ``urn:eas-inspector:unknown`` namespace.
+        placeholder elements in the ``urn:easprobe:unknown`` namespace.
     :param opaque_as_text: render opaque data of textual elements (MIME) as
         UTF-8 text when it is valid UTF-8; other opaque data is always base64.
     :param trace: collect a per-token trace for annotated hex dumps.

@@ -15,8 +15,8 @@ from typing import Any
 import pytest
 
 from conftest import base_args
-from eas_inspector.cli import main
-from eas_inspector.wbxml import decode
+from easprobe.cli import main
+from easprobe.wbxml import decode
 from mock_eas import PKI, MockConfig, MockServer
 from proxy_server import ConnectProxy
 
@@ -134,7 +134,7 @@ def test_full_flow_with_persisted_state(capsys, mock_server, pki, tmp_path) -> N
 
     # Device identity is stable across runs and is a generated test identifier.
     dev_ids = {r["path"].split("DeviceId=")[1].split("&")[0] for r in posts(mock_server)}
-    assert len(dev_ids) == 1 and next(iter(dev_ids)).startswith("EASI")
+    assert len(dev_ids) == 1 and next(iter(dev_ids)).startswith("EASP")
 
     rc, out, _ = run(capsys, ["state", "list", "--state-dir", str(tmp_path / "state")])
     assert rc == 0 and mock_server.url in out
@@ -438,13 +438,20 @@ def test_policy_status_2_means_no_policy(capsys, pki, tmp_path) -> None:  # type
         assert len(posts(srv, "Provision")) == 1  # nothing to acknowledge
 
 
-def test_server_accepting_status_3_is_reported_as_finding(capsys, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+def test_server_accepting_status_3_is_described_without_judgement(capsys, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
     cfg = MockConfig(policy={"DevicePasswordEnabled": "1"}, accept_not_applied_ack=True)
     with MockServer(cfg, pki) as srv:
         rc, data = run_json(capsys, ["provision", "--acknowledge", *base_args(srv, pki, tmp_path)])
         assert rc == 0
         assert data["policy"]["acknowledgement_status"] == 3
-        assert data["policy_enforced"] is False
+        review = data["acknowledgement_review"]
+        assert any("AllowNonProvisionableDevices" in c for c in review["possible_configuration"])
+        assert "not been tested" in review["server_behaviour"]
+        assert "policy_enforced" not in data
+        _, text, _ = run(capsys, ["provision", "--acknowledge", *base_args(srv, pki, tmp_path)])
+        assert "Possible configuration (not verified)" in text
+        assert "To confirm with the administrator" in text
+        assert "vulnerab" not in text.lower() and "not enforced" not in text.lower()
         assert (
             decode(posts(srv, "Provision")[1]["body"]).root.findtext(
                 "{Provision}Policies/{Provision}Policy/{Provision}Status"
@@ -462,7 +469,7 @@ def test_policy_table_explains_settings(capsys, pki, tmp_path) -> None:  # type:
         rc, out, _ = run(capsys, ["provision", *base_args(srv, pki, tmp_path)])
     assert rc == 0
     assert "Device password required" in out
-    assert "Requirements EAS Inspector does not meet" in out
+    assert "Requirements EASProbe does not meet" in out
     assert "[MS-ASPROV] 2.2.2.34" in out
 
 
@@ -476,8 +483,8 @@ def test_initial_provision_resets_the_stored_policy_key(capsys, mock_server, pki
 
 def test_sync_get_changes_without_priming_is_rejected_by_mock(capsys, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
     # Guards the mock against drifting from [MS-ASCMD] 2.2.3.84 (GetChanges with SyncKey 0 -> Status 4).
-    from eas_inspector.commands import sync as sync_cmd
-    from eas_inspector.wbxml import to_xml
+    from easprobe.commands import sync as sync_cmd
+    from easprobe.wbxml import to_xml
 
     xml = tmp_path / "s.xml"
     xml.write_text(to_xml(sync_cmd.build_get_changes("1", "0", version="16.1")))

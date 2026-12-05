@@ -123,7 +123,7 @@ class ClientCertificate:
             serialization.BestAvailableEncryption(one_time),
         )
         cert_pem = b"".join(c.public_bytes(serialization.Encoding.PEM) for c in [self.certificate, *self.chain])
-        with tempfile.TemporaryDirectory(prefix="eas-inspector-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="easprobe-") as tmp:
             os.chmod(tmp, 0o700)
             cert_path = Path(tmp) / "cert.pem"
             key_path = Path(tmp) / "key.pem"

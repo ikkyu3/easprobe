@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Sync GetChanges request ([MS-ASCMD] 2.2.1.21). Replace SyncKey/CollectionId with values from
-     'eas-inspector sync' or 'folders'. -->
+     'easprobe sync' or 'folders'. -->
 <Sync xmlns="AirSync" xmlns:airsyncbase="AirSyncBase">
   <Collections>
     <Collection>

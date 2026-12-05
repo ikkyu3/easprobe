@@ -34,9 +34,9 @@ def _isolate_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         "http_proxy",
         "ALL_PROXY",
         "all_proxy",
-        "EAS_INSPECTOR_PASSWORD",
-        "EAS_INSPECTOR_CERT_PASSWORD",
-        "EAS_INSPECTOR_TOKEN",
+        "EASPROBE_PASSWORD",
+        "EASPROBE_CERT_PASSWORD",
+        "EASPROBE_TOKEN",
     ):
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "xdg-state"))

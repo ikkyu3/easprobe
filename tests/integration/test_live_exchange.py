@@ -30,7 +30,7 @@ from pathlib import Path
 
 import pytest
 
-from eas_inspector.cli import main
+from easprobe.cli import main
 
 pytestmark = [
     pytest.mark.live,

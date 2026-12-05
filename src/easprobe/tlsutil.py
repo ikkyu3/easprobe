@@ -83,7 +83,7 @@ def classify_ssl_error(text: str) -> tuple[str, str | None, list[str]]:
     if "bad certificate" in t or "unknown ca" in t or "certificate unknown" in t or "unsupported certificate" in t:
         return (
             "The server rejected the TLS client certificate",
-            "Run 'eas-inspector cert-info' and compare the issuer with the CAs the server trusts.",
+            "Run 'easprobe cert-info' and compare the issuer with the CAs the server trusts.",
             [
                 "The client certificate's issuing CA is not trusted by the server",
                 "The certificate is expired, revoked or lacks the clientAuth EKU",

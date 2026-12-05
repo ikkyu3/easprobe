@@ -72,7 +72,7 @@ class EvidenceRecorder:
 
     def write_manifest(self, info: dict[str, Any]) -> None:
         manifest = {
-            "tool": "eas-inspector",
+            "tool": "easprobe",
             "version": __version__,
             "created_at": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
             "evidence_level": self.level,

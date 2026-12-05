@@ -1,6 +1,6 @@
-# Validating EAS Inspector against Exchange Server 2019
+# Validating EASProbe against Exchange Server 2019
 
-This procedure checks EAS Inspector against an Exchange Server 2019 test environment that you
+This procedure checks EASProbe against an Exchange Server 2019 test environment that you
 control or are authorised to test. Nothing in this repository has been run against a real Exchange
 server yet, so record the result of each step (see [Recording results](#recording-results)).
 
@@ -38,11 +38,11 @@ Add `--evidence-dir ./evidence` to every command to keep a record (step 13).
 **Command**
 
 ```bash
-pipx install . && eas-inspector --version
+pipx install . && easprobe --version
 ```
 
 **Input:** a checkout of the repository; Python 3.11+.
-**Expected result:** `eas-inspector 0.1.0`.
+**Expected result:** `easprobe 0.1.0`.
 **If it fails:** see [installation.md](installation.md). On Kali, install pipx with apt first.
 **Limits:** none.
 **Server state change:** none.
@@ -52,7 +52,7 @@ pipx install . && eas-inspector --version
 **Command**
 
 ```bash
-eas-inspector connect --config lab.toml
+easprobe connect --config lab.toml
 ```
 
 **Input:** URL only. No credentials are sent.
@@ -119,11 +119,11 @@ Do this only if client-certificate authentication is configured (IIS SSL setting
 **Command**
 
 ```bash
-eas-inspector cert-info --client-cert device.p12
+easprobe cert-info --client-cert device.p12
 ```
 
 ```bash
-eas-inspector connect --config lab.toml --client-cert device.p12
+easprobe connect --config lab.toml --client-cert device.p12
 ```
 
 **Input:** certificate file and its password (prompted, or `--cert-password-file`).
@@ -150,7 +150,7 @@ Compare the certificate's issuer with the CAs trusted by the server.
 **Command**
 
 ```bash
-eas-inspector options --config lab.toml
+easprobe options --config lab.toml
 ```
 
 **Example output (illustrative)**
@@ -181,7 +181,7 @@ the server build in `MS-Server-ActiveSync`.
 **Command**
 
 ```bash
-eas-inspector auth --mailbox-check --config lab.toml
+easprobe auth --mailbox-check --config lab.toml
 ```
 
 **Example output (success, policy not yet applied)**
@@ -216,11 +216,11 @@ with 142 when a mobile device policy applies.
 **Command**
 
 ```bash
-eas-inspector provision --config lab.toml
+easprobe provision --config lab.toml
 ```
 
 ```bash
-eas-inspector provision --acknowledge --config lab.toml
+easprobe provision --acknowledge --config lab.toml
 ```
 
 **Example output**
@@ -232,8 +232,8 @@ eas-inspector provision --acknowledge --config lab.toml
   MinDevicePasswordLength  6      unmet       Minimum password length (empty or 1: none)
   RequireDeviceEncryption  1      unmet       Device encryption required (0 no, 1 yes)
   AllowCamera              1      satisfied   Camera allowed (0 no, 1 yes)
-  Requirements EAS Inspector does not meet:
-    - DevicePasswordEnabled=1: EAS Inspector cannot require a device or application password ([MS-ASPROV] 2.2.2.25)
+  Requirements EASProbe does not meet:
+    - DevicePasswordEnabled=1: EASProbe cannot require a device or application password ([MS-ASPROV] 2.2.2.25)
   Acknowledgement status:      3 (the client did not apply the policy)
 ```
 
@@ -244,8 +244,11 @@ policy:
 | Policy / server setting | Expected |
 |---|---|
 | No requirements this tool cannot meet | Status 1, final PolicyKey stored |
-| Unmet requirements, `AllowNonProvisionableDevices = $true` | Final PolicyKey issued after Status 3, reported as a finding |
-| Unmet requirements, non-provisionable devices not allowed | Status 139/141 or later 142 (exit 10). This is the policy working as configured |
+| Unmet requirements, `AllowNonProvisionableDevices = $true` (the Exchange default) | Final PolicyKey issued after Status 3. EASProbe prints what was observed, possible configurations and checks for the administrator; it does not judge the configuration |
+| Unmet requirements, `AllowNonProvisionableDevices = $false` | Status 139/141, or later 142 (exit 10) |
+
+Record `AllowNonProvisionableDevices` from `Get-MobileDeviceMailboxPolicy` next to the result, then
+run step 8 to see whether mailbox commands are accepted.
 
 **If it fails:**
 
@@ -263,7 +266,7 @@ completes provisioning if the server accepts it.
 **Command**
 
 ```bash
-eas-inspector folders --config lab.toml
+easprobe folders --config lab.toml
 ```
 
 **Example output**
@@ -292,7 +295,7 @@ stored SyncKey and reports no changes.
 **Command**
 
 ```bash
-eas-inspector sync --folder Inbox --window-size 5 --config lab.toml
+easprobe sync --folder Inbox --window-size 5 --config lab.toml
 ```
 
 **Expected result:**
@@ -315,13 +318,13 @@ An empty response means "no changes", which is valid per [MS-ASCMD].
 **Command**
 
 ```bash
-eas-inspector send-mail --to testuser2@lab.example --subject "EAS Inspector validation" --config lab.toml
+easprobe send-mail --to testuser2@lab.example --subject "EASProbe validation" --config lab.toml
 ```
 
 To check delivery, use the second mailbox with a different DeviceId:
 
 ```bash
-eas-inspector sync --folder Inbox --config lab.toml -u testuser2@lab.example --password-file ~/.eas-pw2 --device-id LABTEST0002
+easprobe sync --folder Inbox --config lab.toml -u testuser2@lab.example --password-file ~/.eas-pw2 --device-id LABTEST0002
 ```
 
 **Expected result:** `Accepted by the server (empty response)`. The message appears in testuser2's
@@ -341,7 +344,7 @@ scripts).
 **Command**
 
 ```bash
-eas-inspector folders --config lab.toml --proxy http://127.0.0.1:8080 --ca-bundle burp-ca.pem
+easprobe folders --config lab.toml --proxy http://127.0.0.1:8080 --ca-bundle burp-ca.pem
 ```
 
 **Expected result:** the same result as step 8, and the decrypted WBXML request and response in
@@ -362,11 +365,11 @@ Burp's HTTP history.
 **Command**
 
 ```bash
-eas-inspector inspect saved-items.xml --extract work --unmask
+easprobe inspect saved-items.xml --extract work --unmask
 ```
 
 ```bash
-eas-inspector encode work/001-FolderSync-request.xml -o check.wbxml --protocol-version 16.1
+easprobe encode work/001-FolderSync-request.xml -o check.wbxml --protocol-version 16.1
 ```
 
 ```bash
@@ -395,7 +398,7 @@ ls -l evidence/run-*/
 ```
 
 ```bash
-eas-inspector state reset --config lab.toml
+easprobe state reset --config lab.toml
 ```
 
 **Expected result:** one JSON file per exchange plus masked XML and WBXML. Directories are mode

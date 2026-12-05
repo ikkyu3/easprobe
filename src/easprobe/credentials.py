@@ -6,8 +6,8 @@ up in shell history and process listings). Supported sources, in order:
 1. a file given with ``--password-file`` / ``--cert-password-file`` / ``--token-file``
    (first line is used; the file should be readable only by the user),
 2. ``--password-stdin`` (read one line from standard input),
-3. environment variables ``EAS_INSPECTOR_PASSWORD``, ``EAS_INSPECTOR_CERT_PASSWORD``,
-   ``EAS_INSPECTOR_TOKEN``,
+3. environment variables ``EASPROBE_PASSWORD``, ``EASPROBE_CERT_PASSWORD``,
+   ``EASPROBE_TOKEN``,
 4. an interactive prompt (no echo) when a TTY is available.
 """
 
@@ -22,9 +22,9 @@ from pathlib import Path
 
 from .errors import CredentialError
 
-ENV_PASSWORD = "EAS_INSPECTOR_PASSWORD"  # noqa: S105 - environment variable name, not a secret
-ENV_CERT_PASSWORD = "EAS_INSPECTOR_CERT_PASSWORD"  # noqa: S105
-ENV_TOKEN = "EAS_INSPECTOR_TOKEN"  # noqa: S105
+ENV_PASSWORD = "EASPROBE_PASSWORD"  # noqa: S105 - environment variable name, not a secret
+ENV_CERT_PASSWORD = "EASPROBE_CERT_PASSWORD"  # noqa: S105
+ENV_TOKEN = "EASPROBE_TOKEN"  # noqa: S105
 
 
 class Secret:

@@ -15,7 +15,7 @@ import secrets
 import xml.etree.ElementTree as ET
 from urllib.parse import urlsplit, urlunsplit
 
-from .wbxml.codepages import INSPECTOR_NS
+from .wbxml.codepages import ANNOTATION_NS
 
 _RUN_KEY = secrets.token_bytes(16)
 
@@ -178,8 +178,8 @@ def mask_xml(root: ET.Element) -> ET.Element:
             n = len(text)
             elem.text = f"[REDACTED content, {n} chars]"
             # The placeholder is plain text, not base64 opaque data any more.
-            if f"{{{INSPECTOR_NS}}}opaque" in elem.attrib:
-                elem.set(f"{{{INSPECTOR_NS}}}opaque", "text")
+            if f"{{{ANNOTATION_NS}}}opaque" in elem.attrib:
+                elem.set(f"{{{ANNOTATION_NS}}}opaque", "text")
         elif key in PII_ELEMENTS or (ns in ("Contacts", "Contacts2") and local not in _CONTACT_STRUCTURAL):
             elem.text = token(text)
         elif _EMAIL_RE.search(text):

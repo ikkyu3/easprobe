@@ -27,8 +27,8 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from eas_inspector.query import parse_query
-from eas_inspector.wbxml import decode, encode
+from easprobe.query import parse_query
+from easprobe.wbxml import decode, encode
 
 E_ = ET.Element
 
@@ -110,7 +110,7 @@ def make_pki(directory: Path) -> PKI:
     directory.mkdir(parents=True, exist_ok=True)
     pem = serialization.Encoding.PEM
     ca_key = ec.generate_private_key(ec.SECP256R1())
-    ca = _cert("EAS Inspector Test CA", _name("EAS Inspector Test CA"), ca_key.public_key(), ca_key, ca=True)
+    ca = _cert("EASProbe Test CA", _name("EASProbe Test CA"), ca_key.public_key(), ca_key, ca=True)
     srv_key = ec.generate_private_key(ec.SECP256R1())
     srv = _cert(
         "localhost",

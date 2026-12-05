@@ -25,14 +25,14 @@ STATE_FORMAT = 1
 def default_state_dir() -> Path:
     if os.name == "nt":
         base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
-        return Path(base) / "eas-inspector" / "state"
+        return Path(base) / "easprobe" / "state"
     base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
-    return Path(base) / "eas-inspector"
+    return Path(base) / "easprobe"
 
 
 def generate_device_id() -> str:
     """A random, clearly identifiable test DeviceId (32 alphanumerics)."""
-    return "EASI" + secrets.token_hex(14).upper()
+    return "EASP" + secrets.token_hex(14).upper()
 
 
 @dataclass
@@ -111,7 +111,7 @@ class StateStore:
                 state = DeviceState.from_json(data)
             except (json.JSONDecodeError, TypeError, KeyError) as exc:
                 raise StateError(
-                    f"State file {path} is corrupt: {exc}", hint="Remove it with 'eas-inspector state reset'."
+                    f"State file {path} is corrupt: {exc}", hint="Remove it with 'easprobe state reset'."
                 ) from exc
             if device_id and state.device_id != device_id:
                 raise StateError(f"State file {path} belongs to another DeviceId")

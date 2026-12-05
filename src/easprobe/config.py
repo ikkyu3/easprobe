@@ -3,7 +3,7 @@
 Settings can come from a TOML profile file (``--config``) and are overridden
 by command-line options. Secrets (passwords, certificate passwords, tokens)
 are deliberately *not* accepted in the profile file or as plain command-line
-arguments; see :mod:`eas_inspector.credentials`.
+arguments; see :mod:`easprobe.credentials`.
 """
 
 from __future__ import annotations
@@ -39,10 +39,10 @@ class Settings:
     auth: str = "basic"
     ntlm_channel_binding: bool = True
     device_id: str | None = None
-    device_type: str = "EASInspector"
-    user_agent: str = "EAS-Inspector/0.1"
-    device_model: str = "EAS Inspector"
-    device_os: str = "EAS Inspector (Python)"
+    device_type: str = "EASProbe"
+    user_agent: str = "EASProbe/0.1"
+    device_model: str = "EASProbe"
+    device_os: str = "EASProbe (Python)"
     protocol_version: str = "auto"
     query_format: str = "plain"
     locale: int = 0x0409
@@ -137,7 +137,7 @@ def load_profile(path: str | os.PathLike[str]) -> dict[str, Any]:
     if found:
         raise ConfigError(
             f"Config file {p} contains secret key(s) {sorted(found)}; secrets are not read from config files",
-            hint="Use an interactive prompt, --password-file, or the EAS_INSPECTOR_PASSWORD environment variable.",
+            hint="Use an interactive prompt, --password-file, or the EASPROBE_PASSWORD environment variable.",
         )
     return data
 

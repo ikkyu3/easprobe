@@ -10,7 +10,7 @@ Implemented:
   [MS-ASHTTP] 2.2.1.1.2.2 the client MUST NOT send an Authorization header then).
 
 TLS client certificates are configured on the TLS layer (see
-:mod:`eas_inspector.certificates`) and can be combined with any method.
+:mod:`easprobe.certificates`) and can be combined with any method.
 """
 
 from __future__ import annotations

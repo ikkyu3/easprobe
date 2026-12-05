@@ -19,8 +19,20 @@ from .wbxml import decode, encode
 WBXML_CONTENT_TYPE = "application/vnd.ms-sync.wbxml"
 WBXML_CONTENT_TYPES = (WBXML_CONTENT_TYPE, "application/vnd.ms-sync")
 
-#: Commands whose successful response may have no body ([MS-ASCMD] 2.2.1.17, 2.2.1.19, 2.2.1.20, 2.2.1.21).
+#: Commands whose successful response may have no body: SendMail, SmartForward and SmartReply
+#: ([MS-ASCMD] 2.2.1.17, 2.2.1.19, 2.2.1.20) and the empty Sync response (2.2.1.21.2). The spec does
+#: not limit these to particular protocol versions.
 EMPTY_RESPONSE_OK = frozenset({"SendMail", "SmartForward", "SmartReply", "Sync"})
+
+
+def empty_response_ok(command: str, request_root: ET.Element | None) -> bool:
+    if command not in EMPTY_RESPONSE_OK:
+        return False
+    if command == "Sync" and request_root is not None:
+        # An empty Sync response reports "no changes" (2.2.1.21.2); a request with SyncKey 0 has to
+        # be answered with a new SyncKey.
+        return all(k.text != "0" for k in request_root.iter("{AirSync}SyncKey"))
+    return True
 
 
 def parse_csv_header(value: str | None) -> list[str]:
@@ -252,7 +264,7 @@ class EASClient:
             res.outcome = "unexpected-content"
             res.messages.insert(0, f"HTTP {status} with a non-WBXML body (Content-Type {ctype or 'missing'})")
         elif not ex.response_body:
-            if command in EMPTY_RESPONSE_OK:
+            if empty_response_ok(command, request_root):
                 res.outcome = "success"
                 res.messages.append("Empty response body (defined as success for this command in [MS-ASCMD])")
             else:
@@ -269,5 +281,5 @@ class EASClient:
         else:
             res.outcome = "success"
         if res.needs_provisioning:
-            res.messages.append("Server requires (re-)provisioning: run 'eas-inspector provision'")
+            res.messages.append("Server requires (re-)provisioning: run 'easprobe provision'")
         return res

@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from eas_inspector.client import EASClient
-from eas_inspector.diagnose import diagnose_http, diagnose_result, intermediary_markers
-from eas_inspector.transport import HttpExchange, classify_connection_error
-from eas_inspector.wbxml import encode, parse_xml
+from easprobe.client import EASClient
+from easprobe.diagnose import diagnose_http, diagnose_result, intermediary_markers
+from easprobe.transport import HttpExchange, classify_connection_error
+from easprobe.wbxml import encode, parse_xml
 
 WBXML = "application/vnd.ms-sync.wbxml"
 
@@ -129,3 +129,16 @@ def test_x_ms_rp_is_reported() -> None:
 )
 def test_connection_error_classification(text: str, summary: str) -> None:
     assert summary in classify_connection_error(text)[0]
+
+
+def test_empty_response_to_initial_sync_is_not_success() -> None:
+    initial = parse_xml(
+        "<Sync xmlns='AirSync'><Collections><Collection><SyncKey>0</SyncKey><CollectionId>1"
+        "</CollectionId></Collection></Collections></Sync>"
+    )
+    assert EASClient.interpret("Sync", "16.1", ex(200), initial).outcome == "empty-response"
+    later = parse_xml(
+        "<Sync xmlns='AirSync'><Collections><Collection><SyncKey>5</SyncKey><CollectionId>1"
+        "</CollectionId><GetChanges/></Collection></Collections></Sync>"
+    )
+    assert EASClient.interpret("Sync", "14.0", ex(200), later).ok

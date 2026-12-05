@@ -2,7 +2,7 @@
 
 Typical use::
 
-    from eas_inspector.wbxml import xml_to_wbxml, wbxml_to_xml
+    from easprobe.wbxml import xml_to_wbxml, wbxml_to_xml
     blob = xml_to_wbxml('<FolderSync xmlns="FolderHierarchy"><SyncKey>0</SyncKey></FolderSync>')
     print(wbxml_to_xml(blob))
 """
@@ -11,14 +11,14 @@ from __future__ import annotations
 
 import xml.etree.ElementTree as ET
 
-from .codepages import INSPECTOR_NS, UNKNOWN_NS, lookup_tag, lookup_token, namespaces
+from .codepages import ANNOTATION_NS, UNKNOWN_NS, lookup_tag, lookup_token, namespaces
 from .decoder import OPAQUE_ATTR, DecodeResult, decode
 from .encoder import encode, unsupported_tags
 from .hexdump import annotated, hexdump
 from .xmlio import STRING_ATTR, parse_xml, to_xml
 
 __all__ = [
-    "INSPECTOR_NS",
+    "ANNOTATION_NS",
     "OPAQUE_ATTR",
     "STRING_ATTR",
     "UNKNOWN_NS",

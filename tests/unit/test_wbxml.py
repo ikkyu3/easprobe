@@ -7,8 +7,8 @@ import xml.etree.ElementTree as ET
 
 import pytest
 
-from eas_inspector.errors import WBXMLDecodeError, WBXMLEncodeError, XMLInputError
-from eas_inspector.wbxml import (
+from easprobe.errors import WBXMLDecodeError, WBXMLEncodeError, XMLInputError
+from easprobe.wbxml import (
     annotated,
     decode,
     encode,
@@ -19,9 +19,9 @@ from eas_inspector.wbxml import (
     wbxml_to_xml,
     xml_to_wbxml,
 )
-from eas_inspector.wbxml._codepage_data import CODE_PAGE_DATA
-from eas_inspector.wbxml.codepages import PAGES_BY_NUMBER, lookup_tag, lookup_token, normalize_namespace
-from eas_inspector.wbxml.decoder import OPAQUE_ATTR
+from easprobe.wbxml._codepage_data import CODE_PAGE_DATA
+from easprobe.wbxml.codepages import PAGES_BY_NUMBER, lookup_tag, lookup_token, normalize_namespace
+from easprobe.wbxml.decoder import OPAQUE_ATTR
 
 # [MS-ASWBXML] section 3 "Protocol Examples": WBXML encoding of a Sync response.
 SPEC_EXAMPLE = bytes.fromhex(
@@ -217,7 +217,7 @@ def test_lenient_mode_keeps_unknown_tokens() -> None:
     res = decode(data, strict=False)
     assert res.warnings
     child = res.root[0]
-    assert child.tag.startswith("{urn:eas-inspector:unknown}cp0_0x3F")
+    assert child.tag.startswith("{urn:easprobe:unknown}cp0_0x3F")
     assert child.text == "x"
 
 

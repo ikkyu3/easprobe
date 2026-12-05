@@ -1,6 +1,6 @@
 # Specification references
 
-EAS Inspector implements protocol behaviour from Microsoft's Open Specifications. Section numbers
+EASProbe implements protocol behaviour from Microsoft's Open Specifications. Section numbers
 below refer to the documents published on learn.microsoft.com
 (`/openspecs/exchange_server_protocols/ms-ashttp`, `ms-aswbxml`, `ms-ascmd`, `ms-asprov`). Where
 the code relies on a rule, the module docstring or comment cites the section as well.
@@ -41,7 +41,7 @@ the code relies on a rule, the module docstring or comment cites the section as 
 | FolderSync request/response, folder Type values | 2.2.1.5, 2.2.3.186.3 (Type, FolderSync) | `commands/folders.py` |
 | Sync (initial SyncKey 0, GetChanges, WindowSize ≤ 100, FilterType, BodyPreference) | 2.2.1.21, 2.2.3.181.4 (SyncKey), 2.2.3.199 (WindowSize), 2.2.3.68.2 (FilterType) | `commands/sync.py` |
 | GetItemEstimate (14.0+ structure with `airsync:Options`) | 2.2.1.9, 4.9.1, 6.20 | `commands/misc.py` |
-| Empty response = success only for SendMail, SmartForward, SmartReply, Sync | 2.2.1.17, 2.2.1.19, 2.2.1.20, 2.2.1.21 | `client.EMPTY_RESPONSE_OK` |
+| Empty response = success only for SendMail, SmartForward, SmartReply, and Sync requests that do not use SyncKey 0 (no version restriction in the spec) | 2.2.1.17, 2.2.1.19, 2.2.1.20, 2.2.1.21.2, 2.2.3.177.14, 2.2.3.177.16 | `client.empty_response_ok` |
 | GetChanges with SyncKey 0 is an error (Status 4) | 2.2.3.84 | `commands/sync.py` (not sent), mock server |
 | Autodiscover request/response (mobilesync schemas, Redirect, Error, ErrorCode 600/601) | 2.2.1.1, 2.2.3.6, 2.2.3.64, 2.2.3.147, 2.2.3.177.1, 2.2.3.186.1, 4.2, 6.2–6.4 | `commands/autodiscover.py` |
 | Request element order (Sync, Settings DeviceInformation, Provision) | 6.39, 6.45 | `tests/unit/test_spec_examples.py` |

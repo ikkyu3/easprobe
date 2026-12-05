@@ -194,7 +194,7 @@ def diagnose_http(ex: HttpExchange, *, auth_method: str | None = None, client_ce
             d.possible_causes += _from_origin_hint(ex)
     elif code == 449:
         d.possible_causes.append("The server requires provisioning (HTTP 449 is used by protocol versions before 14.0)")
-        d.next_steps.append("Run 'eas-inspector provision'")
+        d.next_steps.append("Run 'easprobe provision'")
     elif code == 451:
         d.observed.append(f"Redirect target (not followed): {ex.redirect_location or '(no X-MS-Location header)'}")
         d.possible_causes.append(
@@ -291,14 +291,14 @@ def diagnose_result(
             d.possible_causes.append("The stored PolicyKey is no longer valid (policy changed or refreshed)")
         if 139 in values or 141 in values:
             d.possible_causes.append(
-                "The server does not accept clients that cannot fully apply the policy; EAS Inspector does not "
+                "The server does not accept clients that cannot fully apply the policy; EASProbe does not "
                 "claim compliance it cannot provide"
             )
         if 140 in values:
             d.possible_causes.append(
                 "A remote wipe was requested for this DeviceId; stop and contact the administrator"
             )
-        d.next_steps.append("Run 'eas-inspector provision' and review the 'unmet' policy settings")
+        d.next_steps.append("Run 'easprobe provision' and review the 'unmet' policy settings")
     if values & _MAILBOX_ACCESS:
         names = ", ".join(COMMON_STATUS[v][0] for v in sorted(values & _MAILBOX_ACCESS))
         d.summary += " - mailbox access denied"
@@ -308,11 +308,11 @@ def diagnose_result(
         )
     if values & _SYNC_STATE or _sync_key_error(res):
         d.summary += " - synchronisation state"
-        d.possible_causes.append("The SyncKey stored by EAS Inspector does not match the server's sync state")
+        d.possible_causes.append("The SyncKey stored by EASProbe does not match the server's sync state")
         d.next_steps.append("Re-run with --reset to start again from SyncKey 0")
     if values & {137, 138}:
         d.possible_causes.append("The command or protocol version is not supported by this server for this request")
-        d.next_steps.append("Check 'eas-inspector options' and set --protocol-version explicitly")
+        d.next_steps.append("Check 'easprobe options' and set --protocol-version explicitly")
     if values & {110, 111, 114}:
         d.possible_causes.append("Transient or server-side error in Exchange")
     if values & {165}:

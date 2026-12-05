@@ -4,10 +4,10 @@
 <Provision xmlns="Provision" xmlns:settings="Settings">
   <settings:DeviceInformation>
     <settings:Set>
-      <settings:Model>EAS Inspector</settings:Model>
-      <settings:FriendlyName>EAS Inspector test client</settings:FriendlyName>
+      <settings:Model>EASProbe</settings:Model>
+      <settings:FriendlyName>EASProbe test client</settings:FriendlyName>
       <settings:OS>Linux</settings:OS>
-      <settings:UserAgent>EAS-Inspector/0.1</settings:UserAgent>
+      <settings:UserAgent>EASProbe/0.1</settings:UserAgent>
     </settings:Set>
   </settings:DeviceInformation>
   <Policies>

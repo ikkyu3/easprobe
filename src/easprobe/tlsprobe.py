@@ -232,7 +232,7 @@ def _do_probe(
                 pass
         if send_options:
             phase["value"] = "after-http-request"
-            req = f"OPTIONS {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: EAS-Inspector-probe\r\nConnection: close\r\n\r\n"
+            req = f"OPTIONS {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: EASProbe-probe\r\nConnection: close\r\n\r\n"
             try:
                 tls.sendall(req.encode("ascii"))
                 data = b""

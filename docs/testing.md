@@ -14,7 +14,7 @@ What runs:
 
 | Suite | Contents |
 |---|---|
-| `tests/unit/test_spec_examples.py` | Requests built by EAS Inspector compared with the examples and schemas in [MS-ASCMD] §4/§6 and [MS-ASPROV] §4/§6; spec responses (policy, final key, Status 142, remote wipe, Autodiscover cases) parsed and assessed; safety classification of spec examples. This material is independent of the mock server. |
+| `tests/unit/test_spec_examples.py` | Requests built by EASProbe compared with the examples and schemas in [MS-ASCMD] §4/§6 and [MS-ASPROV] §4/§6; spec responses (policy, final key, Status 142, remote wipe, Autodiscover cases) parsed and assessed; safety classification of spec examples. This material is independent of the mock server. |
 | `tests/unit/test_wbxml.py` | [MS-ASWBXML] §3 example (byte-exact), token tables, round trips including CRLF and characters XML cannot hold, opaque data, aliases, case sensitivity, version checks, malformed input, depth/size limits, XXE/DTD rejection. |
 | `tests/unit/test_protocol.py` | Base64 query against the [MS-ASHTTP] example and percent-encoding, plain query escaping, OPTIONS parsing, version choice, status tables, builders and parsers, policy assessment per setting definition. |
 | `tests/unit/test_diagnose.py` | HTTP 200 with HTML or empty bodies, IIS 403.7, challenge-less 401, gateway markers, EAS Status categories, sync-key errors, network error classification. |

@@ -54,7 +54,7 @@ def build_initial(version: str, device_info: dict[str, str] | None) -> ET.Elemen
     root = E("Provision", "Provision")
     if version in ("14.1", "16.0", "16.1"):
         info = dict(device_info or {})
-        info.setdefault("Model", "EAS Inspector")
+        info.setdefault("Model", "EASProbe")
         set_elem = E("Settings", "Set")
         for key in DEVICE_INFORMATION_FIELDS:
             if info.get(key):
@@ -270,30 +270,30 @@ def assess_one(name: str, value: object, *, password_required: bool) -> Assessme
     empty = value in ("", None) or value == []
     if name == "DevicePasswordEnabled":
         if v == 1:
-            return Assessment(name, value, UNMET, "EAS Inspector cannot require a device or application password")
+            return Assessment(name, value, UNMET, "EASProbe cannot require a device or application password")
         return Assessment(name, value, SATISFIED, "No device password required")
     if name in _PASSWORD_REQUIREMENTS:
         if not password_required:
             return Assessment(name, value, NOT_APPLICABLE, "Ignored: DevicePasswordEnabled is not 1 (3.1.5.1.1.1)")
         if not _password_setting_active(name, value):
             return Assessment(name, value, SATISFIED, "No requirement set")
-        return Assessment(name, value, UNMET, "Password requirement; EAS Inspector has no device password")
+        return Assessment(name, value, UNMET, "Password requirement; EASProbe has no device password")
     if name == "PasswordRecoveryEnabled":
         return Assessment(name, value, INFO, "Server capability, not a client requirement")
     if name == "MaxInactivityTimeDeviceLock":
         if empty or (v is not None and v >= 9999):
             return Assessment(name, value, SATISFIED, "No inactivity lock required")
-        return Assessment(name, value, UNMET, "EAS Inspector cannot lock the device after inactivity")
+        return Assessment(name, value, UNMET, "EASProbe cannot lock the device after inactivity")
     if name in ("RequireDeviceEncryption", "RequireStorageCardEncryption"):
         if v == 1:
-            return Assessment(name, value, UNMET, "EAS Inspector does not encrypt data it stores (state, evidence)")
+            return Assessment(name, value, UNMET, "EASProbe does not encrypt data it stores (state, evidence)")
         return Assessment(name, value, SATISFIED, "Not required")
     if name in ("RequireSignedSMIMEMessages", "RequireEncryptedSMIMEMessages"):
         if v == 1:
-            return Assessment(name, value, UNMET, "EAS Inspector sends unsigned, unencrypted MIME")
+            return Assessment(name, value, UNMET, "EASProbe sends unsigned, unencrypted MIME")
         return Assessment(name, value, SATISFIED, "Not required")
     if name in _SMIME_OPTIONS:
-        return Assessment(name, value, NOT_APPLICABLE, "S/MIME option; EAS Inspector does not use S/MIME")
+        return Assessment(name, value, NOT_APPLICABLE, "S/MIME option; EASProbe does not use S/MIME")
     if name == "AllowBluetooth":
         if v is not None and v < 2:
             return Assessment(name, value, UNMET, "Bluetooth restriction is not enforced on this host")
@@ -304,11 +304,11 @@ def assess_one(name: str, value: object, *, password_required: bool) -> Assessme
         return Assessment(name, value, SATISFIED, "Allowed")
     if name == "AllowHTMLEmail":
         if v == 0:
-            return Assessment(name, value, UNMET, "EAS Inspector can request HTML bodies (--body-type html)")
+            return Assessment(name, value, UNMET, "EASProbe can request HTML bodies (--body-type html)")
         return Assessment(name, value, SATISFIED, "Allowed")
     if name == "AttachmentsEnabled":
         if v == 0:
-            return Assessment(name, value, UNMET, "EAS Inspector does not block attachment downloads")
+            return Assessment(name, value, UNMET, "EASProbe does not block attachment downloads")
         return Assessment(name, value, SATISFIED, "Allowed")
     if name == "MaxAttachmentSize":
         if empty:
@@ -323,7 +323,7 @@ def assess_one(name: str, value: object, *, password_required: bool) -> Assessme
             return Assessment(name, value, SATISFIED, "No truncation required")
         return Assessment(name, value, UNMET, "Body truncation limit is not enforced automatically")
     if name == "RequireManualSyncWhenRoaming":
-        return Assessment(name, value, SATISFIED, "EAS Inspector only synchronises when run manually")
+        return Assessment(name, value, SATISFIED, "EASProbe only synchronises when run manually")
     if name in ("ApprovedApplicationList", "UnapprovedInROMApplicationList"):
         if empty:
             return Assessment(name, value, SATISFIED, "Empty list")
@@ -338,3 +338,42 @@ def assess_policy(settings: dict[str, object]) -> list[Assessment]:
 
 def honest_ack_status(assessments: list[Assessment]) -> int:
     return ACK_NOT_APPLIED if any(a.verdict == UNMET for a in assessments) else ACK_SUCCESS
+
+
+@dataclass
+class AcknowledgementReview:
+    observed: list[str]
+    server_behaviour: str
+    possible_configuration: list[str]
+    administrator_checks: list[str]
+    next_step: str
+
+    def as_dict(self) -> dict[str, object]:
+        return dict(self.__dict__)
+
+
+def not_applied_but_accepted() -> AcknowledgementReview:
+    """Describe a final PolicyKey issued after a Status 3 (policy not applied) acknowledgement.
+
+    This is not by itself a misconfiguration: Exchange's AllowNonProvisionableDevices
+    policy setting defaults to $true and admits devices that cannot apply the policy.
+    """
+    return AcknowledgementReview(
+        observed=[
+            "Acknowledgement sent with Policy Status 3 (the client did not apply the policy, [MS-ASPROV] 2.2.2.54.1)",
+            "Response: Provision Status 1 with a final PolicyKey",
+        ],
+        server_behaviour="The server completed provisioning for a client that reported it did not apply the policy. "
+        "Whether mailbox commands are accepted with this key has not been tested.",
+        possible_configuration=[
+            "The mobile device mailbox policy allows non-provisionable devices "
+            "(AllowNonProvisionableDevices, $true by default)",
+            "Access for this device is decided by another rule or a separate device management system",
+        ],
+        administrator_checks=[
+            "Which policy applies to the user: Get-CASMailbox <user> | Format-List ActiveSyncMailboxPolicy",
+            "Its setting: Get-MobileDeviceMailboxPolicy <policy> | Format-List AllowNonProvisionableDevices",
+            "Whether admitting devices that cannot apply the policy is intended",
+        ],
+        next_step="Run 'easprobe folders' to see whether mailbox commands are accepted",
+    )

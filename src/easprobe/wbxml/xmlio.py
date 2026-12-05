@@ -11,14 +11,14 @@ import defusedxml.ElementTree as DET
 from defusedxml import DefusedXmlException
 
 from ..errors import XMLInputError
-from .codepages import INSPECTOR_NS, PREFERRED_PREFIXES, normalize_namespace
+from .codepages import ANNOTATION_NS, PREFERRED_PREFIXES, normalize_namespace
 
 MAX_XML_INPUT = 64 * 1024 * 1024
 
 #: Marks element text that was base64-encoded by :func:`to_xml` because it contains
 #: characters XML 1.0 cannot represent (e.g. U+000B from a mail body). The encoder
 #: turns it back into an inline string.
-STRING_ATTR = f"{{{INSPECTOR_NS}}}string"
+STRING_ATTR = f"{{{ANNOTATION_NS}}}string"
 
 _XML_ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 

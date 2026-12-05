@@ -30,12 +30,12 @@
 
 - **Device partnerships.** Every POST registers the DeviceId with the mailbox. Remove test
   partnerships afterwards (`Remove-MobileDevice`).
-- **Policy assessment is conservative.** EAS Inspector does not enforce device settings, and it
+- **Policy assessment is conservative.** EASProbe does not enforce device settings, and it
   treats unknown settings as unmet. The acknowledgement is therefore Status 3 for most real
   policies. Whether the server then refuses access depends on its configuration (for example
   `AllowNonProvisionableDevices`).
 - **Device-restriction settings** (camera, Wi-Fi, Bluetooth, ...). [MS-ASPROV] lets a client ignore
-  a setting for a capability it lacks. The host running EAS Inspector may have the capability and
+  a setting for a capability it lacks. The host running EASProbe may have the capability and
   does not restrict it, so these settings are reported as unmet.
 - **Client-certificate request detection** uses CPython's private `SSLContext._msg_callback`. If a
   future Python version removes it, the result becomes `unknown`.
