@@ -235,7 +235,8 @@ class Handler(BaseHTTPRequestHandler):
             token = base64.b64decode(hdr[5:])
             ctx = getattr(self, "_ntlm", None)
             if ctx is None:
-                ctx = spnego.server(protocol="ntlm")
+                # Force pyspnego's own NTLM code: on Windows the default is SSPI, which ignores NTLM_USER_FILE.
+                ctx = spnego.server(protocol="ntlm", options=spnego.NegotiateOptions.use_ntlm)
                 self._ntlm = ctx
             try:
                 out = ctx.step(token)

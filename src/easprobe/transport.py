@@ -282,6 +282,8 @@ def classify_connection_error(text: str) -> tuple[str, list[str]]:
         return "Connection reset or closed by the peer", [
             "An IPS, firewall or load balancer reset the connection",
             "The server closed the connection during TLS or HTTP processing",
+            "The server requires a TLS client certificate; with TLS 1.3 the refusal can arrive after the "
+            "handshake and appear as a reset (see 'easprobe connect')",
         ]
     if "network is unreachable" in t or "no route to host" in t:
         return "Network unreachable", ["No route to the host from this machine (VPN, routing, firewall)"]

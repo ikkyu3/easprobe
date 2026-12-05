@@ -1,5 +1,6 @@
 # EASProbe profile (TOML), used with --config. Command-line options override it.
 # Secrets are not allowed here; point to files that hold them instead.
+# On Windows, write paths in single quotes ('C:\certs\device.p12'); in double quotes "\" is an escape.
 
 url = "https://mail.lab.example/Microsoft-Server-ActiveSync"
 username = "testuser@lab.example"
