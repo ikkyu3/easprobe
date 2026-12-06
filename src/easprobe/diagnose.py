@@ -253,7 +253,7 @@ def diagnose_result(
     if res.outcome == "http-error":
         return diagnose_http(ex, auth_method=auth_method, client_cert=client_cert)
 
-    if res.outcome in ("decode-error", "unexpected-content", "empty-response"):
+    if res.outcome in ("decode-error", "unexpected-content", "empty-response", "truncated", "incomplete-response"):
         d = Diagnosis(summary=f"HTTP {ex.status_code} but the body is not a usable ActiveSync response")
         d.observed += describe_origin(ex)
         if ex.response_body:
@@ -264,6 +264,10 @@ def diagnose_result(
             d.observed.append("The body was truncated at the response size limit")
         if res.outcome == "empty-response":
             d.observed.append(f"Empty body; {res.command} responses are expected to contain WBXML")
+        if res.response_root is not None:
+            d.observed.append(f"Response root element: {res.response_root.tag}")
+        if res.outcome == "incomplete-response":
+            d.possible_causes.append("The server or an intermediary returned a partial or non-conforming response")
         d.possible_causes += _from_origin_hint(ex)
         d.possible_causes += [
             "A login or error page from a gateway was returned with HTTP 200",

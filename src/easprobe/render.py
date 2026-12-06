@@ -110,6 +110,8 @@ def print_result(p: Printer, res: CommandResult, *, show_xml: bool, show_wbxml: 
         "decode-error": "WBXML DECODE ERROR",
         "unexpected-content": "UNEXPECTED RESPONSE (not WBXML)",
         "empty-response": "UNEXPECTED EMPTY RESPONSE",
+        "truncated": "RESPONSE TRUNCATED (size limit)",
+        "incomplete-response": "INCOMPLETE RESPONSE (required Status missing)",
     }.get(res.outcome, res.outcome)
     p.kv("Outcome", outcome)
     if res.statuses:

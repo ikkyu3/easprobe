@@ -63,7 +63,7 @@ def test_truncated_body_is_reported() -> None:
     e = ex(200, b"\x03\x01\x6a\x00\x45", [("Content-Type", WBXML)])
     e.truncated = True
     res = EASClient.interpret("Sync", "16.1", e, None)
-    assert res.outcome == "decode-error"
+    assert res.outcome == "truncated"
     d = diagnose_result(res)
     assert d is not None and any("truncated" in o for o in d.observed)
 
@@ -142,3 +142,89 @@ def test_empty_response_to_initial_sync_is_not_success() -> None:
         "</CollectionId><GetChanges/></Collection></Collections></Sync>"
     )
     assert EASClient.interpret("Sync", "14.0", ex(200), later).ok
+
+
+def _interp(command: str, xml: str, **kw: object) -> str:
+    e = ex(200, wbxml(xml), [("Content-Type", WBXML)])
+    for k, v in kw.items():
+        setattr(e, k, v)
+    return EASClient.interpret(command, "16.1", e, None).outcome
+
+
+def test_truncated_but_decodable_body_is_not_success() -> None:
+    xml = "<FolderSync xmlns='FolderHierarchy'><Status>1</Status><SyncKey>1</SyncKey></FolderSync>"
+    assert _interp("FolderSync", xml, truncated=True) == "truncated"
+
+
+def test_response_root_must_match_the_command() -> None:
+    xml = "<Settings xmlns='Settings'><Status>1</Status></Settings>"
+    assert _interp("FolderSync", xml) == "unexpected-content"
+    assert _interp("Settings", xml) == "success"
+
+
+@pytest.mark.parametrize(
+    ("command", "xml", "outcome"),
+    [
+        # [MS-ASCMD] 2.2.3.177.5: FolderSync/Status is required.
+        ("FolderSync", "<FolderSync xmlns='FolderHierarchy'><SyncKey>1</SyncKey></FolderSync>", "incomplete-response"),
+        # 2.2.3.177.17: required in each Collection, optional at the top.
+        (
+            "Sync",
+            "<Sync xmlns='AirSync'><Collections><Collection><SyncKey>1</SyncKey><CollectionId>1</CollectionId>"
+            "</Collection></Collections></Sync>",
+            "incomplete-response",
+        ),
+        ("Sync", "<Sync xmlns='AirSync'><Status>4</Status></Sync>", "eas-error"),
+        (
+            "Sync",
+            "<Sync xmlns='AirSync'><Collections><Collection><SyncKey>2</SyncKey><CollectionId>1</CollectionId>"
+            "<Status>1</Status></Collection></Collections></Sync>",
+            "success",
+        ),
+        # 2.2.3.177.7: required in Response; a top-level Status alone reports a request-wide error.
+        (
+            "GetItemEstimate",
+            "<GetItemEstimate xmlns='GetItemEstimate'><Response><Collection><CollectionId>1"
+            "</CollectionId><Estimate>2</Estimate></Collection></Response></GetItemEstimate>",
+            "incomplete-response",
+        ),
+        (
+            "GetItemEstimate",
+            "<GetItemEstimate xmlns='GetItemEstimate'><Status>2</Status></GetItemEstimate>",
+            "eas-error",
+        ),
+        # 2.2.3.177.8: required on ItemOperations and each Fetch.
+        (
+            "ItemOperations",
+            "<ItemOperations xmlns='ItemOperations' xmlns:a='AirSync'><Status>1</Status><Response>"
+            "<Fetch><a:ServerId>1:1</a:ServerId></Fetch></Response></ItemOperations>",
+            "incomplete-response",
+        ),
+        # 2.2.3.177.15: required on Settings and each section.
+        (
+            "Settings",
+            "<Settings xmlns='Settings'><Status>1</Status><UserInformation><Get><EmailAddresses>"
+            "<SMTPAddress>a@example.test</SMTPAddress></EmailAddresses></Get></UserInformation></Settings>",
+            "incomplete-response",
+        ),
+        # SendMail returns a body only to report a status (2.2.3.177.14).
+        ("SendMail", "<SendMail xmlns='ComposeMail'><ClientId>1</ClientId></SendMail>", "incomplete-response"),
+        ("SendMail", "<SendMail xmlns='ComposeMail'><Status>120</Status></SendMail>", "eas-error"),
+        # [MS-ASPROV] 4.1.2 example: no Provision/Status, but Policy/Status present -> accepted.
+        (
+            "Provision",
+            "<Provision xmlns='Provision'><Policies><Policy><PolicyType>MS-EAS-Provisioning-WBXML</PolicyType>"
+            "<Status>1</Status><PolicyKey>1</PolicyKey></Policy></Policies></Provision>",
+            "success",
+        ),
+        ("Provision", "<Provision xmlns='Provision'><Policies/></Provision>", "incomplete-response"),
+    ],
+)
+def test_required_status_elements(command: str, xml: str, outcome: str) -> None:
+    assert _interp(command, xml) == outcome
+
+
+def test_http_error_with_wbxml_body_stays_http_error() -> None:
+    body = wbxml("<FolderSync xmlns='FolderHierarchy'><Status>1</Status><SyncKey>1</SyncKey></FolderSync>")
+    res = EASClient.interpret("FolderSync", "16.1", ex(500, body, [("Content-Type", WBXML)]), None)
+    assert res.outcome == "http-error" and not res.ok

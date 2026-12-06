@@ -25,6 +25,73 @@ WBXML_CONTENT_TYPES = (WBXML_CONTENT_TYPE, "application/vnd.ms-sync")
 EMPTY_RESPONSE_OK = frozenset({"SendMail", "SmartForward", "SmartReply", "Sync"})
 
 
+#: Root element of each command's response ([MS-ASCMD] 2.2.1.x, [MS-ASPROV] 2.2.2.44).
+RESPONSE_ROOTS = {
+    "FolderSync": "{FolderHierarchy}FolderSync",
+    "Sync": "{AirSync}Sync",
+    "GetItemEstimate": "{GetItemEstimate}GetItemEstimate",
+    "ItemOperations": "{ItemOperations}ItemOperations",
+    "Settings": "{Settings}Settings",
+    "Provision": "{Provision}Provision",
+    "SendMail": "{ComposeMail}SendMail",
+    "SmartForward": "{ComposeMail}SmartForward",
+    "SmartReply": "{ComposeMail}SmartReply",
+    "MoveItems": "{Move}MoveItems",
+    "Ping": "{Ping}Ping",
+}
+
+
+def _has_status(elem: ET.Element, ns: str) -> bool:
+    return elem.find(f"{{{ns}}}Status") is not None
+
+
+def missing_status(command: str, root: ET.Element) -> list[str]:
+    """Required Status elements that are absent, per the Status (command) sections of [MS-ASCMD] 2.2.3.177."""
+    missing: list[str] = []
+
+    def need(elem: ET.Element, ns: str, where: str) -> None:
+        if not _has_status(elem, ns):
+            missing.append(where)
+
+    if command == "FolderSync":
+        need(root, "FolderHierarchy", "FolderSync/Status")  # 2.2.3.177.5
+    elif command == "Sync":
+        # 2.2.3.177.17: required in each Collection; optional at the top for errors that apply to the request.
+        cols = root.findall("{AirSync}Collections/{AirSync}Collection")
+        if not cols and not _has_status(root, "AirSync"):
+            missing.append("Sync/Status or Sync/Collections/Collection/Status")
+        for col in cols:
+            need(col, "AirSync", "Sync/Collections/Collection/Status")
+    elif command == "GetItemEstimate":
+        # 2.2.3.177.7: required in each Response; optional at the top.
+        responses = root.findall("{GetItemEstimate}Response")
+        if not responses and not _has_status(root, "GetItemEstimate"):
+            missing.append("GetItemEstimate/Response/Status")
+        for resp in responses:
+            need(resp, "GetItemEstimate", "GetItemEstimate/Response/Status")
+    elif command == "ItemOperations":
+        need(root, "ItemOperations", "ItemOperations/Status")  # 2.2.3.177.8
+        for fetch in root.findall("{ItemOperations}Response/{ItemOperations}Fetch"):
+            need(fetch, "ItemOperations", "ItemOperations/Response/Fetch/Status")
+    elif command == "Settings":
+        need(root, "Settings", "Settings/Status")  # 2.2.3.177.15
+        for section in root:
+            if len(section) and section.tag.startswith("{Settings}"):
+                need(section, "Settings", f"Settings/{section.tag.split('}')[1]}/Status")
+    elif command == "Provision":
+        # [MS-ASPROV] 2.2.2.54.2 requires Provision/Status, but the example in 4.1.2 omits it while carrying
+        # Policy/Status, so either is accepted.
+        if (
+            not _has_status(root, "Provision")
+            and root.find("{Provision}Policies/{Provision}Policy/{Provision}Status") is None
+        ):
+            missing.append("Provision/Status")
+    elif command in ("SendMail", "SmartForward", "SmartReply", "Ping"):
+        # A body is only returned to report a status (2.2.3.177.11, .14, .16).
+        need(root, "ComposeMail" if command != "Ping" else "Ping", f"{command}/Status")
+    return missing
+
+
 def empty_response_ok(command: str, request_root: ET.Element | None) -> bool:
     if command not in EMPTY_RESPONSE_OK:
         return False
@@ -240,7 +307,7 @@ class EASClient:
                 + (" (different origin)" if ex.redirect_cross_origin else "")
             )
         if ex.truncated:
-            res.messages.append("Response body truncated at the size limit")
+            res.messages.append("Response body truncated at the size limit; it is not evaluated as a response")
 
         looks_wbxml = ex.response_body[:1] == b"\x03"
         if ex.response_body and (ctype in WBXML_CONTENT_TYPES or (200 <= status < 300 and looks_wbxml)):
@@ -254,9 +321,14 @@ class EASClient:
         res.statuses = analyze(res.response_root)
         res.needs_provisioning = needs_provisioning(res.statuses, status)
 
+        expected_root = RESPONSE_ROOTS.get(command)
+        missing = missing_status(command, res.response_root) if res.response_root is not None else []
+
         if not 200 <= status < 300:
             res.outcome = "http-error"
             res.messages.insert(0, f"HTTP {status}: {HTTP_STATUS_MEANINGS.get(status, ex.reason or '')}")
+        elif ex.truncated:
+            res.outcome = "truncated"
         elif res.decode_error:
             res.outcome = "decode-error"
             res.messages.insert(0, f"Response body could not be decoded: {res.decode_error}")
@@ -270,6 +342,12 @@ class EASClient:
             else:
                 res.outcome = "empty-response"
                 res.messages.insert(0, f"HTTP {status} with an empty body; {command} responses carry WBXML")
+        elif expected_root and res.response_root is not None and res.response_root.tag != expected_root:
+            res.outcome = "unexpected-content"
+            res.messages.insert(
+                0,
+                f"Response root {res.response_root.tag} does not match the {command} request (expected {expected_root})",
+            )
         elif res.statuses and not all(s.ok for s in res.statuses):
             res.outcome = "eas-error"
             bad = [s for s in res.statuses if not s.ok]
@@ -278,6 +356,9 @@ class EASClient:
                 f"HTTP {status} but EAS Status indicates failure: "
                 + "; ".join(f"{s.path}={s.raw} ({s.name or s.meaning})" for s in bad[:3]),
             )
+        elif missing:
+            res.outcome = "incomplete-response"
+            res.messages.insert(0, "Required Status element missing: " + ", ".join(sorted(set(missing))))
         else:
             res.outcome = "success"
         if res.needs_provisioning:
