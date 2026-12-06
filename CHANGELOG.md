@@ -30,6 +30,16 @@ First version (0.1.0, not yet released).
   - confirmation for state changes;
   - destructive commands refused.
 
+### Changed
+
+- Responses count as successful only if the root element matches the command and every Status the
+  specification requires is present; truncated bodies are never successful.
+- Plain `http://` endpoints require `--allow-http`.
+- Masking keeps only known protocol values. The user name, PolicyKey, Autodiscover identity data
+  and client-certificate subject are masked in evidence; non-WBXML bodies are only stored at `full`.
+- Files are reset to mode 0600 when they are overwritten.
+- `--max-requests` counts HTTP requests including NTLM round trips and is never exceeded.
+
 ### Not verified
 
 - No feature has been verified against a real Microsoft Exchange server or with Burp Suite yet.

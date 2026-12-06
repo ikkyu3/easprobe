@@ -198,7 +198,9 @@ Each run creates `evidence/run-<timestamp>/` containing:
 - the XML bodies;
 - re-encoded masked WBXML.
 
-The default level is `redacted`. `--evidence-level full` stores raw data, including credentials.
+The default level is `redacted`. What it keeps and what it replaces is listed in
+[limitations.md](limitations.md#evidence-and-masking). `--evidence-level full` stores raw data,
+including credentials.
 
 ## 12. Telling policy refusals from login failures
 

@@ -45,8 +45,9 @@ Contributions adding such features will not be accepted.
 
 ## Handling evidence safely
 
-- The default evidence level `redacted` masks credentials and personal data, but masking is
-  best-effort. Review evidence before sharing it.
+- The default evidence level `redacted` keeps only known protocol values and replaces everything
+  else; [docs/limitations.md](docs/limitations.md#evidence-and-masking) lists what stays readable
+  (for example the endpoint, DeviceId and SyncKeys). Review evidence before sharing it.
 - `--evidence-level full`, `--show-wbxml` and `request --save-response` produce unmasked data that
   may include Basic-auth credentials (base64, not encrypted), cookies and mailbox content. Store
   them encrypted and delete them when the engagement ends.

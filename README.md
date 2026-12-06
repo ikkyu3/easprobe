@@ -34,12 +34,17 @@ Exchange server or with Burp Suite.** See [Compatibility and Limitations](#compa
 - Offline WBXML encoder/decoder covering all [MS-ASWBXML] code pages, and analysis of raw HTTP
   messages and Burp "Save items" files.
 - Safety limits:
+  - HTTPS only, unless `--allow-http` is given for an isolated lab;
   - a single target host, with redirects never followed;
-  - a request limit, pacing and timeouts;
+  - a limit on HTTP requests (default 20, NTLM handshakes included), pacing and timeouts;
   - confirmation for state changes;
   - deletion and remote-wipe acknowledgement refused.
-- Output masked by default: credentials, cookies, message content and personal data. Optional
-  evidence files are written with owner-only permissions.
+- A response counts as successful only if its root element matches the command, every Status the
+  specification requires is present and successful, and the body was not truncated.
+- Output masked by default: only known protocol values are shown; credentials, cookies, the user
+  name, the PolicyKey, message content and unknown values are replaced. Optional evidence files are
+  written with owner-only permissions. [docs/limitations.md](docs/limitations.md#evidence-and-masking)
+  lists what stays readable.
 
 ## Installation
 
@@ -197,7 +202,7 @@ Not yet tested with Burp Suite. See [docs/burp.md](docs/burp.md).
 | Burp Suite | proxy support | **not tested**; plain CONNECT proxy only |
 | Ubuntu 24.04, Python 3.11–3.13 | yes | yes |
 | Kali Linux rolling, Python 3.14 | yes | in the official container image |
-| macOS, Windows | yes | automated tests pass in GitHub Actions (Python 3.13); not used by hand |
+| macOS, Windows | yes | automated tests in GitHub Actions (Python 3.13, required to pass); not used by hand |
 
 Not implemented:
 
