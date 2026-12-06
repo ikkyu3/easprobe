@@ -14,7 +14,8 @@ from .config import Settings, apply_mapping, load_profile
 from .credentials import Secret, SecretSources, get_cert_password, get_password, get_token
 from .errors import ConfigError
 from .evidence import FULL_WARNING, EvidenceRecorder
-from .masking import redact_url
+from .masking import mask_identity, redact_url
+from .masking import token as mask_token
 from .session import DeviceState, StateStore
 from .tlsutil import make_ssl_context
 from .transport import Transport, TransportOptions
@@ -60,6 +61,8 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
             setattr(s, attr, value)
     if getattr(args, "insecure", False):
         s.verify_tls = False
+    if getattr(args, "allow_http", False):
+        s.allow_http = True
     return s
 
 
@@ -114,6 +117,8 @@ def build_runtime(args: argparse.Namespace, *, need_auth: bool = True) -> Runtim
 
     if not settings.verify_tls:
         print("warning: TLS certificate verification is DISABLED (--insecure)", file=sys.stderr)
+    if settings.url.startswith("http://"):
+        print("warning: plain HTTP: credentials and mailbox data are sent unencrypted (--allow-http)", file=sys.stderr)
 
     client_cert = load_cert(settings, sources)
     ctx = make_ssl_context(
@@ -157,6 +162,7 @@ def build_runtime(args: argparse.Namespace, *, need_auth: bool = True) -> Runtim
             request_delay=settings.request_delay,
             max_response_bytes=settings.max_response_bytes,
             user_agent=settings.user_agent,
+            auth_requests=3 if settings.auth == "ntlm" else 1,
         ),
         ctx,
         auth=auth_obj,
@@ -172,18 +178,25 @@ def build_runtime(args: argparse.Namespace, *, need_auth: bool = True) -> Runtim
         evidence = EvidenceRecorder(settings.evidence_dir, settings.evidence_level)
         if settings.evidence_level == "full":
             print(f"warning: {FULL_WARNING}", file=sys.stderr)
+        full = settings.evidence_level == "full"
         evidence.write_manifest(
             {
                 "command": getattr(args, "command", None),
                 "endpoint": settings.url,
-                "username": settings.username,
+                "username": settings.username
+                if full
+                else (mask_token(settings.username, "user") if settings.username else None),
                 "auth": settings.auth,
                 "device_id": state.device_id,
                 "device_type": state.device_type,
                 "protocol_version_setting": settings.protocol_version,
                 "proxy": redact_url(settings.proxy),
                 "tls_verification": settings.verify_tls,
-                "client_certificate": client_cert.info.as_dict() if client_cert else None,
+                "client_certificate": (
+                    None
+                    if not client_cert
+                    else (client_cert.info.as_dict() if full else mask_identity(client_cert.info.as_dict()))
+                ),
             }
         )
 

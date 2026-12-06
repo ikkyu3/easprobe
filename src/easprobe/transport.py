@@ -4,7 +4,8 @@ Guards implemented here:
 
 * every request must go to the configured endpoint origin (scheme/host/port);
 * redirects are never followed automatically - they are reported;
-* a per-run request budget (``max_requests``) and a fixed delay between requests;
+* a per-run limit on HTTP requests (``max_requests``), counting authentication round trips, and a
+  fixed delay between requests;
 * retries only for HTTP 503 (honouring ``Retry-After``, capped) and only up to
   ``max_retries`` (default 0);
 * response bodies are size-limited;
@@ -105,6 +106,8 @@ class TransportOptions:
     request_delay: float = 0.5
     max_response_bytes: int = 32 * 1024 * 1024
     user_agent: str = "EASProbe/0.1"
+    #: HTTP requests one authenticated request can take in the worst case (NTLM: 3).
+    auth_requests: int = 1
 
 
 class Transport:
@@ -125,7 +128,8 @@ class Transport:
         adapter = _ContextAdapter(ssl_context, max_retries=0, pool_connections=1, pool_maxsize=1)
         self.session.mount("https://", adapter)
         self.session.mount("http://", adapter)
-        self.request_count = 0
+        self.request_count = 0  # calls to request(), retries included
+        self.http_requests = 0  # HTTP requests actually sent, authentication round trips included
         self.exchanges: list[HttpExchange] = []
         self._last_request_at: float | None = None
 
@@ -136,13 +140,20 @@ class Transport:
                 hint="EASProbe only talks to the single endpoint given with --url.",
             )
 
-    def _consume_budget(self) -> None:
-        if self.request_count >= self.options.max_requests:
+    def reserve(self, cost: int) -> None:
+        """Refuse to start a request that could exceed the HTTP request limit."""
+        if self.http_requests + cost > self.options.max_requests:
             raise LimitExceededError(
-                f"Request budget exhausted ({self.options.max_requests} requests in this run)",
+                f"Request limit reached: {self.http_requests} of {self.options.max_requests} HTTP requests used; "
+                f"the next step could need {cost}",
                 hint="Raise --max-requests if this is intended (hard ceiling 500).",
             )
+
+    def _consume_budget(self, authenticate: bool) -> int:
+        cost = self.options.auth_requests if authenticate and self.auth is not None else 1
+        self.reserve(cost)
         self.request_count += 1
+        return cost
 
     def _pace(self) -> None:
         if self._last_request_at is not None and self.options.request_delay > 0:
@@ -167,9 +178,10 @@ class Transport:
         self._check_origin(url)
         attempt = 0
         while True:
-            self._consume_budget()
+            self._consume_budget(authenticate)
             self._pace()
             exchange = self._send_once(method, url, headers or {}, body, authenticate)
+            self.http_requests += 1 + len(exchange.auth_round_trips)
             self.exchanges.append(exchange)
             if exchange.status_code == 503 and attempt < self.options.max_retries:
                 attempt += 1

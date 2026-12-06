@@ -17,6 +17,7 @@ from .commands import sync as sync_cmd
 from .config import AUTH_METHODS, EVIDENCE_LEVELS, QUERY_FORMATS, SUPPORTED_PROTOCOL_VERSIONS, TLS_VERSIONS
 from .diagnose import diagnose_http
 from .errors import EASProbeError, ErrorCategory, SafetyError, UsageError
+from .evidence import write_private
 from .masking import mask_xml, redact_url
 from .render import Printer, exchange_summary, print_diagnosis, print_exchange, print_result, result_json
 from .runtime import Runtime, build_runtime, load_cert, settings_from_args
@@ -95,6 +96,9 @@ def _network_options(p: argparse.ArgumentParser) -> None:
     )
     c.add_argument("--ca-bundle", metavar="FILE", help="additional trusted CA certificate(s), e.g. Burp's CA (PEM)")
     c.add_argument("--insecure", action="store_true", help="disable TLS certificate verification (diagnosis only)")
+    c.add_argument(
+        "--allow-http", action="store_true", help="allow a plain http:// endpoint (unencrypted; isolated labs only)"
+    )
     c.add_argument("--tls-min-version", choices=TLS_VERSIONS, help="minimum TLS version (default: OpenSSL default)")
     d = p.add_argument_group("device identity (use a test identity you manage)")
     d.add_argument("--device-id", help="DeviceId (1-32 alphanumerics); default: random EASP... id stored in state")
@@ -309,10 +313,7 @@ def _read_input(path: str) -> bytes:
 
 def _write_output(path: str, data: bytes | str) -> None:
     """Write output files owner-only (0600 on POSIX): they may contain mailbox data."""
-    p = Path(path).expanduser()
-    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(data.encode("utf-8") if isinstance(data, str) else data)
+    write_private(Path(path).expanduser(), data)
 
 
 def cmd_connect(args: argparse.Namespace, p: Printer) -> int:
@@ -323,6 +324,7 @@ def cmd_connect(args: argparse.Namespace, p: Printer) -> int:
         p.heading(f"Target {s.url}")
         p.kv("Proxy", redact_url(s.proxy) or "none (direct)")
         if s.url.startswith("https://"):
+            rt.transport.reserve(1)
             tls = probe(
                 s.url,
                 rt.ssl_context,
@@ -330,7 +332,7 @@ def cmd_connect(args: argparse.Namespace, p: Printer) -> int:
                 timeout=s.connect_timeout,
                 client_cert_loaded=rt.client_cert is not None,
             )
-            rt.transport.request_count += 1  # the probe's OPTIONS counts against the budget
+            rt.transport.http_requests += 1  # the probe sends one OPTIONS of its own
             p.heading("TLS")
             p.kv("TLS version", tls.tls_version)
             p.kv("Cipher", tls.cipher)
@@ -627,7 +629,7 @@ def _rc(res: CommandResult) -> int:
         return 4
     if res.needs_provisioning:
         return EXIT_POLICY
-    return 6 if res.outcome == "eas-error" else 5
+    return 6 if res.outcome in ("eas-error", "incomplete-response") else 5
 
 
 def cmd_folders(args: argparse.Namespace, p: Printer) -> int:

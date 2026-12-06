@@ -9,6 +9,8 @@ tests/integration/test_live_exchange.py for the opt-in real-server test.
 from __future__ import annotations
 
 import json
+import os
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -235,7 +237,7 @@ def test_request_budget(capsys, mock_server, pki, tmp_path) -> None:  # type: ig
     rc, _, err = run(
         capsys, ["provision", "--acknowledge", *base_args(mock_server, pki, tmp_path, "--max-requests", "1")]
     )
-    assert rc == 9 and "budget" in err.lower()
+    assert rc == 9 and "request limit reached" in err.lower()
     assert len(mock_server.mock.requests) == 1
 
 
@@ -631,3 +633,142 @@ def test_profile_can_point_to_password_file(capsys, mock_server, pki, tmp_path) 
     )
     rc, out, _ = run(capsys, ["options", "--config", str(prof), "--no-prompt"])
     assert rc == 0 and "16.1" in out
+
+
+def test_plain_http_requires_explicit_permission(capsys, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    with MockServer(MockConfig(require_provisioning=False), None, tls=False) as srv:
+        assert srv.url.startswith("http://")
+        args = base_args(srv, pki, tmp_path)
+        rc, _, err = run(capsys, ["options", *args])
+        assert rc == 2 and "--allow-http" in err
+        assert srv.mock.requests == []  # nothing was sent
+        rc, _, err = run(capsys, ["options", "--allow-http", *args])
+        assert rc == 0 and "unencrypted" in err
+
+
+# --- evidence must not keep secrets at the minimal and redacted levels ----------------------------------
+
+SECRET_VALUES = [
+    "Passw0rd!",
+    "dGVzdHVzZXI6UGFzc3cwcmQh",  # base64 of testuser:Passw0rd!
+    "testuser",  # user name (URL User=, run.json, Settings SMTPAddress)
+    "1111111111",  # temporary PolicyKey
+    "2222222222",  # final PolicyKey
+    "abc123",  # cookie value
+    "Confidential subject",
+    "Secret body text",
+    "alice@example.test",
+    "Test User",  # Autodiscover DisplayName
+    "Please sign in",  # HTML body of a gateway page
+    "test-device",  # client certificate subject
+]
+
+
+@pytest.mark.parametrize("level", ["minimal", "redacted"])
+@pytest.mark.parametrize("query_format", ["plain", "base64"])
+def test_evidence_keeps_no_secrets(capsys, pki, tmp_path, level, query_format) -> None:  # type: ignore[no-untyped-def]
+    ev = tmp_path / "ev"
+    with MockServer(MockConfig(set_cookie=True), pki, require_client_cert=True) as srv:
+        extra = [
+            "--evidence-dir",
+            str(ev),
+            "--evidence-level",
+            level,
+            "--query-format",
+            query_format,
+            "--protocol-version",
+            "16.1",
+            "--client-cert",
+            str(pki.client_pem_combined),
+        ]
+        args = base_args(srv, pki, tmp_path, *extra)
+        for cmd in (
+            ["options"],
+            ["provision", "--acknowledge"],
+            ["folders"],
+            ["sync", "--folder", "Inbox"],
+            ["settings"],
+            ["fetch", "--folder", "Inbox", "--server-id", "1:1"],
+        ):
+            assert run(capsys, [*cmd, *args])[0] == 0, cmd
+        assert (
+            run(
+                capsys,
+                [
+                    "autodiscover",
+                    *_ad_args(srv, pki, tmp_path, *extra[:4], "--client-cert", str(pki.client_pem_combined)),
+                ],
+            )[0]
+            == 0
+        )
+    with MockServer(MockConfig(gateway="html-200", require_provisioning=False), pki) as srv:
+        run(
+            capsys,
+            [
+                "folders",
+                *base_args(
+                    srv,
+                    pki,
+                    tmp_path,
+                    "--evidence-dir",
+                    str(ev),
+                    "--evidence-level",
+                    level,
+                    "--protocol-version",
+                    "16.1",
+                ),
+            ],
+        )
+    files = [p for p in ev.rglob("*") if p.is_file()]
+    assert files
+    blob = "\n".join(p.read_bytes().decode("latin-1") for p in files)
+    leaked = [s for s in SECRET_VALUES if s in blob]
+    assert leaked == []
+    # What must stay readable for analysis.
+    # Protocol data needed for analysis stays readable: the generated test DeviceId and, in XML, SyncKeys.
+    assert "EASP" in blob
+    if level == "redacted":
+        assert "<SyncKey>" in blob
+    if os.name == "posix":
+        assert all(stat.S_IMODE(p.stat().st_mode) == 0o600 for p in files)
+
+
+def test_full_evidence_keeps_raw_data(capsys, mock_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    ev = tmp_path / "ev"
+    args = base_args(mock_server, pki, tmp_path, "--evidence-dir", str(ev), "--evidence-level", "full")
+    assert run(capsys, ["provision", "--acknowledge", *args])[0] == 0
+    blob = "\n".join(p.read_bytes().decode("latin-1") for p in ev.rglob("*") if p.is_file())
+    assert "2222222222" in blob and "testuser" in blob
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permissions")
+def test_overwritten_output_file_becomes_owner_only(capsys, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    xml = tmp_path / "in.xml"
+    xml.write_text("<FolderSync xmlns='FolderHierarchy'><SyncKey>0</SyncKey></FolderSync>")
+    out = tmp_path / "out.wbxml"
+    out.write_bytes(b"old")
+    out.chmod(0o644)
+    assert run(capsys, ["encode", str(xml), "-o", str(out)])[0] == 0
+    assert stat.S_IMODE(out.stat().st_mode) == 0o600
+
+
+def test_request_limit_counts_ntlm_round_trips(capsys, pki, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    pytest.importorskip("spnego")
+    users = tmp_path / "ntlm-users"
+    users.write_text("LAB:testuser:Passw0rd!\n")
+    monkeypatch.setenv("NTLM_USER_FILE", str(users))
+    with MockServer(MockConfig(auth="ntlm"), pki) as srv:
+        # One NTLM-authenticated request can take 3 HTTP requests; a limit of 2 must refuse it up front.
+        rc, _, err = run(
+            capsys,
+            ["options", *base_args(srv, pki, tmp_path, "--auth", "ntlm", "--domain", "LAB", "--max-requests", "2")],
+        )
+        assert rc == 9 and "could need 3" in err
+        assert srv.mock.requests == []
+        n = len(srv.mock.requests)
+        rc, _, _ = run(
+            capsys,
+            ["options", *base_args(srv, pki, tmp_path, "--auth", "ntlm", "--domain", "LAB", "--max-requests", "3")],
+        )
+        assert rc == 0
+        assert len(srv.mock.requests) - n <= 3  # never more HTTP requests than the limit

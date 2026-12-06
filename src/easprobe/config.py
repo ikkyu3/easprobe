@@ -47,6 +47,7 @@ class Settings:
     query_format: str = "plain"
     locale: int = 0x0409
     verify_tls: bool = True
+    allow_http: bool = False
     ca_bundle: str | None = None
     tls_min_version: str = "default"
     client_cert: str | None = None
@@ -73,6 +74,11 @@ class Settings:
                     "No endpoint URL configured", hint="Use --url https://host/Microsoft-Server-ActiveSync"
                 )
             parts = urlsplit(self.url)
+            if parts.scheme == "http" and not self.allow_http:
+                raise ConfigError(
+                    "Refusing a plain http:// endpoint: credentials and mailbox data would be sent unencrypted",
+                    hint="Use https://. For an isolated lab only, pass --allow-http.",
+                )
             if parts.scheme not in ("https", "http"):
                 raise ConfigError(f"Unsupported URL scheme {parts.scheme!r}; use https://")
             if not parts.hostname:

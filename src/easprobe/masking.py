@@ -20,6 +20,8 @@ from .wbxml.codepages import ANNOTATION_NS
 _RUN_KEY = secrets.token_bytes(16)
 
 SECRET_HEADERS = {"authorization", "proxy-authorization", "x-ms-credential-service-url"}
+TOKEN_HEADERS = {"x-ms-policykey"}
+URL_HEADERS = {"location", "x-ms-location"}
 CHALLENGE_HEADERS = {"www-authenticate", "proxy-authenticate"}
 
 #: Elements whose content is message/attachment content or a secret: always fully replaced.
@@ -47,57 +49,77 @@ CONTENT_ELEMENTS: set[tuple[str, str]] = {
     ("RightsManagement", "RightsManagementLicense"),
 }
 
-#: Elements with personal data: replaced with a correlatable hash token.
-PII_ELEMENTS: set[tuple[str, str]] = {
-    ("Email", "To"),
-    ("Email", "Cc"),
-    ("Email", "From"),
-    ("Email", "ReplyTo"),
-    ("Email", "DisplayTo"),
-    ("Email", "Subject"),
-    ("Email", "ThreadTopic"),
-    ("Email", "Organizer"),
-    ("Email", "Location"),
-    ("Email2", "Sender"),
-    ("Email2", "Bcc"),
-    ("Email2", "UmCallerID"),
-    ("Email2", "UmUserNotes"),
-    ("AirSyncBase", "DisplayName"),
-    ("AirSyncBase", "Annotation"),
-    ("Settings", "SMTPAddress"),
-    ("Settings", "PrimarySmtpAddress"),
-    ("Settings", "UserDisplayName"),
-    ("Settings", "AccountName"),
-    ("Settings", "PhoneNumber"),
-    ("Settings", "IMEI"),
-    ("Calendar", "OrganizerEmail"),
-    ("Calendar", "OrganizerName"),
-    ("Calendar", "Email"),
-    ("Calendar", "Name"),
-    ("Calendar", "Subject"),
-    ("Calendar", "Location"),
-    ("Tasks", "Subject"),
-    ("Notes", "Subject"),
-    ("GAL", "DisplayName"),
-    ("GAL", "EmailAddress"),
-    ("GAL", "Phone"),
-    ("GAL", "MobilePhone"),
-    ("GAL", "HomePhone"),
-    ("GAL", "FirstName"),
-    ("GAL", "LastName"),
-    ("GAL", "Alias"),
-    ("ResolveRecipients", "DisplayName"),
-    ("ResolveRecipients", "EmailAddress"),
-    ("ResolveRecipients", "To"),
-    ("Find", "DisplayCc"),
-    ("Find", "DisplayBcc"),
-    ("ComposeMail", "Name"),
-    ("ComposeMail", "Email"),
+# Element values kept as-is because they are protocol data needed to analyse an exchange and
+# carry no personal content. Every other leaf value is replaced (see mask_xml).
+_KEEP_ANY_NS = {
+    "Status",
+    "SyncKey",
+    "CollectionId",
+    "ServerId",
+    "ParentId",
+    "ClientId",
+    "Class",
+    "Type",
+    "WindowSize",
+    "FilterType",
+    "Truncated",
+    "EstimatedDataSize",
+    "Estimate",
+    "Count",
+    "MoreAvailable",
+    "PolicyType",
+    "BodyType",
+    "TruncationSize",
+    "NativeBodyType",
+    "MessageClass",
+    "InternetCPID",
+    "ContentClass",
+    "Store",
+    "Range",
+    "Total",
+    "Read",
+    "Importance",
+    "DeletesAsMoves",
+    "GetChanges",
+    "Conflict",
+    "MIMESupport",
+    "MIMETruncation",
+    "Supported",
+    "SaveInSentItems",
+    "AllOrNone",
 }
-# Every Contacts / Contacts2 element except structural ones is personal data.
-_CONTACT_STRUCTURAL = {"Categories", "Children"}
+_KEEP: set[tuple[str, str]] = {
+    ("Email", "DateReceived"),
+    ("Settings", "Model"),
+    ("Settings", "OS"),
+    ("Settings", "UserAgent"),
+    ("Settings", "FriendlyName"),
+    ("Settings", "OofState"),
+}
+#: Autodiscover ([MS-ASCMD] 2.2.1.1): server settings are kept, user identity and debug data are not.
+_AUTODISCOVER_NS = {
+    "http://schemas.microsoft.com/exchange/autodiscover/mobilesync/requestschema/2006",
+    "http://schemas.microsoft.com/exchange/autodiscover/mobilesync/responseschema/2006",
+    "http://schemas.microsoft.com/exchange/autodiscover/responseschema/2006",
+}
+_AUTODISCOVER_KEEP = {
+    "Culture",
+    "Type",
+    "Url",
+    "Name",
+    "ServerData",
+    "Status",
+    "ErrorCode",
+    "Message",
+    "AcceptableResponseSchema",
+}
+#: Settings and policy values in the Provision namespace are kept, except the PolicyKey.
+_SECRET_LOCAL = {"PolicyKey"}
+_SMALL_NUMBER = re.compile(r"-?\d{1,3}")
+
 
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
+_USER_PARAM_RE = re.compile(r"([?&]User=)([^&\s]+)", re.IGNORECASE)
 _AUTH_LINE_RE = re.compile(r"(?im)^((?:proxy-)?authorization:\s*)(\S+)(\s+)?(.*)$")
 _COOKIE_LINE_RE = re.compile(r"(?im)^((?:set-)?cookie:\s*)(.*)$")
 
@@ -133,6 +155,10 @@ def mask_header(name: str, value: str) -> str:
     if n in SECRET_HEADERS:
         scheme = value.split(" ", 1)[0] if " " in value else ""
         return f"{scheme} [REDACTED]".strip()
+    if n in TOKEN_HEADERS:
+        return token(value, "policykey")
+    if n in URL_HEADERS:
+        return mask_url(value) or value
     if n == "cookie":
         names = [c.split("=", 1)[0].strip() for c in value.split(";") if c.strip()]
         return "; ".join(f"{c}=[REDACTED]" for c in names)
@@ -159,29 +185,79 @@ def mask_text(text: str) -> str:
         lambda m: f"{m.group(1)}{m.group(2)} [REDACTED]" if m.group(4) else f"{m.group(1)}[REDACTED]", text
     )
     text = _COOKIE_LINE_RE.sub(lambda m: f"{m.group(1)}[REDACTED]", text)
+    text = _USER_PARAM_RE.sub(lambda m: m.group(1) + token(m.group(2), "user"), text)
     return _EMAIL_RE.sub(lambda m: token(m.group(0), "email"), text)
 
 
+def _keep(ns: str, local: str) -> bool:
+    if local in _SECRET_LOCAL:
+        return False
+    if ns in _AUTODISCOVER_NS:
+        return local in _AUTODISCOVER_KEEP
+    return local in _KEEP_ANY_NS or (ns, local) in _KEEP or ns == "Provision"
+
+
 def mask_xml(root: ET.Element) -> ET.Element:
-    """Return a redacted deep copy of an EAS XML tree."""
+    """Return a redacted deep copy of an EAS or Autodiscover XML tree.
+
+    Only the values of known protocol elements are kept. Message content becomes a length
+    placeholder, PolicyKey and every other value (including elements this tool does not know)
+    become a per-run token, so new or unexpected elements are masked by default.
+    """
     clone = copy.deepcopy(root)
     for elem in clone.iter():
+        if not isinstance(elem.tag, str) or len(elem) or not elem.text:
+            continue
         ns, local = _split(elem.tag)
-        key = (ns, local)
-        has_children = len(elem) > 0
-        if has_children:
-            continue
         text = elem.text
-        if not text:
-            continue
-        if key in CONTENT_ELEMENTS:
-            n = len(text)
-            elem.text = f"[REDACTED content, {n} chars]"
+        if (ns, local) in CONTENT_ELEMENTS:
+            elem.text = f"[REDACTED content, {len(text)} chars]"
             # The placeholder is plain text, not base64 opaque data any more.
-            if f"{{{ANNOTATION_NS}}}opaque" in elem.attrib:
-                elem.set(f"{{{ANNOTATION_NS}}}opaque", "text")
-        elif key in PII_ELEMENTS or (ns in ("Contacts", "Contacts2") and local not in _CONTACT_STRUCTURAL):
+            for attr in (f"{{{ANNOTATION_NS}}}opaque", f"{{{ANNOTATION_NS}}}string"):
+                if attr in elem.attrib:
+                    elem.attrib.pop(attr)
+        elif local in _SECRET_LOCAL:
+            elem.text = token(text, "policykey")
+        elif _keep(ns, local) or (_SMALL_NUMBER.fullmatch(text.strip()) and ns not in ("Contacts", "Contacts2", "GAL")):
+            continue
+        else:
             elem.text = token(text)
-        elif _EMAIL_RE.search(text):
-            elem.text = _EMAIL_RE.sub(lambda m: token(m.group(0), "email"), text)
     return clone
+
+
+def mask_url(url: str | None) -> str | None:
+    """Mask credentials, the User parameter and base64 query values in an ActiveSync URL."""
+    if not url:
+        return url
+    from .errors import EASProbeError
+    from .query import parse_query
+
+    parts = urlsplit(redact_url(url) or url)
+    query = parts.query
+    if query and not any(p.startswith("Cmd=") for p in query.split("&")):
+        # Base64 query value ([MS-ASHTTP] 2.2.1.1.1.1): it embeds the user name and PolicyKey.
+        try:
+            q = parse_query(query)
+            query = (
+                f"[base64 query: Cmd={q.command} DeviceId={q.device_id} DeviceType={q.device_type} "
+                f"Version={q.protocol_version} PolicyKey={'present' if q.policy_key is not None else 'none'}"
+                + (f" User={token(q.user, 'user')}" if q.user else "")
+                + "]"
+            )
+        except EASProbeError:
+            query = "[unparsed query]"
+    else:
+        query = _USER_PARAM_RE.sub(lambda m: m.group(1) + token(m.group(2), "user"), "?" + query)[1:] if query else ""
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, query, ""))
+
+
+def mask_identity(info: dict[str, object]) -> dict[str, object]:
+    """Certificate details for evidence: identifying fields become tokens, the rest is kept."""
+    out = dict(info)
+    for key in ("subject", "serial"):
+        if out.get(key):
+            out[key] = token(str(out[key]), "cert")
+    sans = out.get("subject_alt_names")
+    if isinstance(sans, list):
+        out["subject_alt_names"] = [token(str(v), "cert") for v in sans]
+    return out

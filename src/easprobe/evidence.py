@@ -2,17 +2,24 @@
 
 Levels:
 
-* ``minimal``  - request/response metadata only (method, URL, status, masked headers, timings, EAS Status).
-* ``redacted`` - (default) also XML bodies with secrets and personal data masked, and a
-  WBXML re-encoding of the *masked* XML (``*.redacted.wbxml``).
-* ``full``     - also raw, unmasked WBXML bodies and headers. These files can contain
-  credentials (e.g. Basic Authorization), cookies, e-mail content and personal data.
-  Handle them as confidential.
+* ``minimal``  - request/response metadata only (method, masked URL and headers, status, timings, EAS Status).
+* ``redacted`` - (default) also the XML bodies masked with :func:`masking.mask_xml` and a WBXML
+  re-encoding of that masked XML (``*.redacted.wbxml``). Non-WBXML bodies (HTML error pages,
+  plain text) are not stored; only their size, type and SHA-256 are.
+* ``full``     - raw, unmasked bodies and headers. These files can contain credentials (e.g. Basic
+  Authorization), cookies, e-mail content and personal data. Handle them as confidential.
+
+What stays readable at ``minimal`` and ``redacted``: the endpoint host and path, DeviceId and
+DeviceType (a test identifier the tester chose), protocol version, SyncKeys, CollectionIds, ServerIds,
+HTTP and EAS status values, policy settings, server URLs from redirects and Autodiscover, and the
+issuer, validity and fingerprint of a client certificate. The user name, PolicyKey, cookies,
+Authorization values, message content and personal data are replaced.
 """
 
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 import re
@@ -24,7 +31,7 @@ from typing import Any
 from . import __version__
 from .diagnose import Diagnosis
 from .errors import WBXMLError
-from .masking import mask_headers, mask_text, mask_xml
+from .masking import mask_headers, mask_text, mask_url, mask_xml
 from .status import StatusFinding
 from .transport import HttpExchange
 from .wbxml import encode, to_xml
@@ -40,7 +47,14 @@ def _safe_label(label: str) -> str:
 
 
 def _write(path: Path, data: bytes | str) -> None:
+    write_private(path, data)
+
+
+def write_private(path: Path, data: bytes | str) -> None:
+    """Write a file readable only by the owner, also when it already existed with other permissions."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    if os.name == "posix":
+        os.fchmod(fd, 0o600)
     with os.fdopen(fd, "wb") as fh:
         fh.write(data.encode("utf-8") if isinstance(data, str) else data)
 
@@ -57,6 +71,19 @@ class EvidenceRecord:
     outcome: str | None = None
     messages: list[str] | None = None
     diagnosis: Diagnosis | None = None
+
+
+def _diagnosis(d: Diagnosis | None, full: bool) -> dict[str, object] | None:
+    if d is None:
+        return None
+    if full:
+        return d.as_dict()
+    return {
+        "summary": mask_text(d.summary),
+        "observed": [mask_text(x) for x in d.observed],
+        "possible_causes": d.possible_causes,
+        "next_steps": d.next_steps,
+    }
 
 
 class EvidenceRecorder:
@@ -87,6 +114,7 @@ class EvidenceRecorder:
         ex = rec.exchange
         full = self.level == "full"
         files: list[str] = []
+        bodies: dict[str, Any] = {}
 
         if self.level != "minimal":
             for which, root, raw in (
@@ -111,12 +139,12 @@ class EvidenceRecorder:
                             name = f"{base}.{which}.redacted.wbxml"
                             _write(self.directory / name, blob)
                             files.append(name)
-                elif raw:
-                    # Non-WBXML body (e.g. HTML error page or MIME).
-                    name = f"{base}.{which}.body.txt"
-                    text = raw[:65536].decode("utf-8", "replace")
-                    _write(self.directory / name, text if full else mask_text(text))
+                elif raw and full:
+                    name = f"{base}.{which}.body.bin"
+                    _write(self.directory / name, raw)
                     files.append(name)
+                elif raw:
+                    bodies[which] = {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(), "stored": False}
 
         doc = {
             "label": rec.label,
@@ -126,7 +154,7 @@ class EvidenceRecorder:
             "request": {
                 "started_at": ex.started_at,
                 "method": ex.method,
-                "url": ex.url,
+                "url": ex.url if full else mask_url(ex.url),
                 "headers": ex.request_headers if full else mask_headers(ex.request_headers),
                 "body_bytes": len(ex.request_body or b""),
             },
@@ -140,16 +168,18 @@ class EvidenceRecorder:
                 "elapsed_ms": ex.elapsed_ms,
                 "tls": ex.tls.__dict__ if ex.tls else None,
                 "auth_round_trips": ex.auth_round_trips,
-                "redirect_location": ex.redirect_location,
+                "http_requests": 1 + len(ex.auth_round_trips),
+                "redirect_location": ex.redirect_location if full else mask_url(ex.redirect_location),
                 "redirect_cross_origin": ex.redirect_cross_origin,
             },
             "eas": {
                 "outcome": rec.outcome,
                 "statuses": [s.as_dict() for s in rec.statuses or []],
-                "messages": rec.messages or [],
-                "diagnosis": rec.diagnosis.as_dict() if rec.diagnosis else None,
+                "messages": [m if full else mask_text(m) for m in rec.messages or []],
+                "diagnosis": _diagnosis(rec.diagnosis, full),
             },
             "files": files,
+            "unstored_bodies": bodies,
         }
         name = f"{base}.json"
         _write(self.directory / name, json.dumps(doc, indent=2, ensure_ascii=False))

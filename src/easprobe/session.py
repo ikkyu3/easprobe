@@ -131,6 +131,8 @@ class StateStore:
         path = self.path_for(state.endpoint, state.username, requested_device_id)
         tmp = path.with_suffix(".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        if os.name == "posix":
+            os.fchmod(fd, 0o600)  # a leftover temporary file keeps its old mode otherwise
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(state.to_json(), fh, indent=2, sort_keys=True)
         os.replace(tmp, path)
