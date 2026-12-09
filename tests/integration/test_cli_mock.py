@@ -915,3 +915,85 @@ def test_inspect_shows_query_user_and_policy_key(capsys, tmp_path) -> None:  # t
     assert rc == 0 and "alice" not in out and "3942919513" not in out and "YWxpY2U6c2VjcmV0" not in out
     rc, data = run_json(capsys, ["inspect", str(f), "--mask"])
     assert "alice" not in json.dumps(data) and "3942919513" not in json.dumps(data)
+
+
+def _inspect_capture(tmp_path: Path) -> Path:
+    """A Burp 'Save items' export whose URLs, queries, headers and bodies all carry the user name."""
+    import base64 as b64
+
+    from easprobe.query import EASQuery, build_base64
+    from easprobe.wbxml import encode, parse_xml
+
+    req_body = encode(parse_xml("<Settings xmlns='Settings'><UserInformation><Get/></UserInformation></Settings>"))
+    resp_body = encode(
+        parse_xml(
+            "<Settings xmlns='Settings'><Status>1</Status><UserInformation><Status>1</Status><Get>"
+            "<UserDisplayName>Test User</UserDisplayName><Accounts><Account><AccountName>testuser</AccountName>"
+            "<EmailAddresses><SMTPAddress>testuser@example.test</SMTPAddress></EmailAddresses>"
+            "</Account></Accounts></Get></UserInformation></Settings>"
+        )
+    )
+    plain = "Cmd=Settings&User=testuser&DeviceId=D1&DeviceType=T"
+    b64q = build_base64(EASQuery("Settings", "testuser", "D1", "T", "14.1", policy_key=3942919513))
+    items = []
+    for query in (plain, b64q):
+        url = f"https://mail.example.test/Microsoft-Server-ActiveSync?{query}"
+        req = (
+            f"POST /Microsoft-Server-ActiveSync?{query} HTTP/1.1\r\nHost: mail.example.test\r\n"
+            "Authorization: Basic dGVzdHVzZXI6UGFzc3cwcmQh\r\nCookie: s=abc123\r\n"
+            "X-MS-PolicyKey: 3942919513\r\nMS-ASProtocolVersion: 14.1\r\n"
+            "Content-Type: application/vnd.ms-sync.wbxml\r\n\r\n"
+        ).encode() + req_body
+        resp = (
+            "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.ms-sync.wbxml\r\n"
+            f"Set-Cookie: s=abc123; path=/\r\nLocation: {url}\r\n\r\n"
+        ).encode() + resp_body
+        items.append(
+            f"<item><url>{url.replace('&', '&amp;')}</url>"
+            f'<request base64="true">{b64.b64encode(req).decode()}</request>'
+            f'<response base64="true">{b64.b64encode(resp).decode()}</response></item>'
+        )
+    cap = tmp_path / "items.xml"
+    cap.write_text('<?xml version="1.0"?><items>' + "".join(items) + "</items>")
+    return cap
+
+
+def test_inspect_mask_leaves_no_user_name_anywhere(capsys, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    cap = _inspect_capture(tmp_path)
+    rc, out, err = run(capsys, ["inspect", str(cap), "--mask"])
+    assert rc == 0
+    rc, data = run_json(capsys, ["inspect", str(cap), "--mask"])
+    assert rc == 0
+    blob = "\n".join([out, err, json.dumps(data, ensure_ascii=False)])
+    for secret in ("testuser", "Test User", "3942919513", "dGVzdHVzZXI6UGFzc3cwcmQh", "abc123"):
+        assert secret not in blob, secret
+    assert data["items"][0]["url"].startswith("https://mail.example.test/Microsoft-Server-ActiveSync?")
+    assert "[REDACTED:user:" in data["items"][0]["url"]
+    assert data["items"][1]["url"].endswith("]")  # base64 query summarised
+
+
+def test_inspect_item_url_follows_the_mode(capsys, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    cap = _inspect_capture(tmp_path)
+    for mode in ([], ["--unmask"]):
+        rc, out, _ = run(capsys, ["inspect", str(cap), *mode])
+        assert rc == 0 and "burp-item-1  https://mail.example.test/" in out and "User=testuser" in out
+        rc, data = run_json(capsys, ["inspect", str(cap), *mode])
+        assert "User=testuser" in data["items"][0]["url"]
+        assert "dGVzdHVzZXI6UGFzc3cwcmQh" not in out + json.dumps(data)
+
+
+def test_show_body_is_explicit_also_with_mask(capsys, mock_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    # --show-body is an explicit request for message bodies: it prints them in every mode, while
+    # --mask still tokenises subjects, senders and the user name, and --show-xml keeps <Data> masked.
+    args = base_args(mock_server, pki, tmp_path, "--protocol-version", "16.1", "--mask")
+    assert run(capsys, ["provision", "--acknowledge", *args])[0] == 0
+    assert run(capsys, ["folders", *args])[0] == 0
+    rc, out, _ = run(capsys, ["sync", "--folder", "Inbox", "--show-body", "--show-xml", *args])
+    assert rc == 0
+    assert "Secret body text number 1" in out.split("--- body of 1:1")[1]
+    assert "<airsyncbase:Data>[REDACTED content," in out
+    assert "Confidential subject" not in out and "alice@example.test" not in out and "testuser" not in out
+    rc, out, _ = run(capsys, ["fetch", "--folder", "Inbox", "--server-id", "1:1", "--show-body", *args])
+    assert rc == 0 and "--- body" in out and "testuser" not in out
+    rc, out, _ = run(capsys, ["fetch", "--folder", "Inbox", "--server-id", "1:1", *args])
+    assert rc == 0 and "--- body" not in out

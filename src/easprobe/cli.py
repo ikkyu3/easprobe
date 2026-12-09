@@ -1117,8 +1117,9 @@ def cmd_inspect(args: argparse.Namespace, p: Printer) -> int:
     items = load_capture(data, args.input)
     out: list[dict[str, Any]] = []
     for index, item in enumerate(items, 1):
-        entry: dict[str, Any] = {"source": item.source, "url": item.url}
-        p.heading(f"{item.source}" + (f"  {item.url}" if item.url else ""))
+        item_url = console_url(item.url, p.mode)
+        entry: dict[str, Any] = {"source": item.source, "url": item_url}
+        p.heading(f"{item.source}" + (f"  {item_url}" if item_url else ""))
         command = None
         if item.request:
             r = item.request

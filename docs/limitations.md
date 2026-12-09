@@ -79,7 +79,8 @@ The console and `--json` output have three modes:
 
 - `--mask` and `--unmask` cannot be combined.
 - Message bodies appear in the default mode only with the explicit `--show-body` option of `sync`
-  and `fetch`.
+  and `fetch`. `--show-body` prints them in every mode, also with `--mask`; `--mask` still masks
+  subjects, senders, the user name and the `<Data>` elements of `--show-xml`.
 - `--show-wbxml` prints raw bytes in every mode.
 - The same modes apply to `inspect`, including the `.xml` files of `inspect --extract`.
 
