@@ -243,6 +243,29 @@ def diagnose_http(ex: HttpExchange, *, auth_method: str | None = None, client_ce
     return d
 
 
+def diagnose_options(ex: HttpExchange, *, via_proxy: bool = False) -> Diagnosis:
+    """HTTP 200 to OPTIONS without the ActiveSync headers of [MS-ASHTTP] 2.2.4.1.2."""
+    d = Diagnosis(summary="HTTP 200 to OPTIONS, but not an ActiveSync OPTIONS response")
+    d.observed.append(
+        "MS-ASProtocolVersions: absent; MS-ASProtocolCommands: "
+        + ("present" if ex.header("MS-ASProtocolCommands") else "absent")
+    )
+    d.observed += describe_origin(ex)
+    if ex.url.startswith("https://") and ex.tls is None:
+        d.observed.append("TLS details of the connection were not available")
+    if via_proxy:
+        d.possible_causes.append(
+            "The proxy generated this response itself, e.g. because its own TLS connection to the server failed "
+            "(check the proxy's event log for errors such as certificate_required)"
+        )
+    d.possible_causes += [
+        "A gateway, login page or another web server answered instead of Exchange",
+        "The URL does not point to the ActiveSync virtual directory",
+    ]
+    d.next_steps.append("Run 'easprobe connect' without --proxy to see the server's own answer")
+    return d
+
+
 def diagnose_result(
     res: CommandResult, *, auth_method: str | None = None, client_cert: bool = False
 ) -> Diagnosis | None:

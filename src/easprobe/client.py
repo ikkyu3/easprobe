@@ -128,6 +128,12 @@ class OptionsResult:
     server_version: str | None
     selected_version: str | None
 
+    @property
+    def is_activesync(self) -> bool:
+        """HTTP 200 carrying MS-ASProtocolVersions ([MS-ASHTTP] 2.2.4.1.2). MS-Server-ActiveSync is
+        optional (2.2.2.1.2.5) and not required here."""
+        return self.exchange.status_code == 200 and bool(self.versions)
+
 
 @dataclass
 class CommandResult:
@@ -179,7 +185,9 @@ class EASClient:
             self.state.server_commands = commands
         messages = []
         if ex.status_code == 200 and not versions:
-            messages.append("HTTP 200 but no MS-ASProtocolVersions header: endpoint may not be ActiveSync")
+            messages.append("HTTP 200 without MS-ASProtocolVersions: not an ActiveSync OPTIONS response")
+        elif ex.status_code == 200 and not commands:
+            messages.append("MS-ASProtocolCommands header is missing")
         if self.evidence:
             self.evidence.record(EvidenceRecord(ex, label, command="OPTIONS", messages=messages))
         return OptionsResult(
@@ -206,6 +214,16 @@ class EASClient:
             raise ProtocolError(
                 f"Version negotiation failed: OPTIONS returned HTTP {result.exchange.status_code}",
                 hint="Specify --protocol-version explicitly, or fix authentication first (see 'auth').",
+            )
+        if not result.versions:
+            raise ProtocolError(
+                "Version negotiation failed: OPTIONS returned HTTP 200 without MS-ASProtocolVersions, "
+                "so the response did not come from an ActiveSync endpoint",
+                hint="Run 'easprobe options' for details, or set --protocol-version explicitly.",
+                causes=[
+                    "An intercepting proxy answered itself, e.g. after failing the upstream TLS handshake",
+                    "A gateway, login page or another web server answered instead of Exchange",
+                ],
             )
         if not result.selected_version:
             raise ProtocolError(

@@ -772,3 +772,98 @@ def test_request_limit_counts_ntlm_round_trips(capsys, pki, tmp_path, monkeypatc
         )
         assert rc == 0
         assert len(srv.mock.requests) - n <= 3  # never more HTTP requests than the limit
+
+
+# --- OPTIONS: HTTP 200 alone is not an ActiveSync response ---------------------------------------------
+
+
+def test_options_200_without_activesync_headers_fails(capsys, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    with MockServer(MockConfig(options_mode="bare-200"), pki) as srv:
+        rc, out, _ = run(capsys, ["options", *base_args(srv, pki, tmp_path)])
+        assert rc == 5
+        assert "not an ActiveSync OPTIONS response" in out
+        assert "Possible causes (not verified)" in out
+        rc, data = run_json(capsys, ["options", *base_args(srv, pki, tmp_path)])
+        assert rc == 5 and data["options"]["activesync_response"] is False
+
+
+def test_options_200_through_proxy_mentions_proxy(capsys, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    with MockServer(MockConfig(options_mode="bare-200"), pki) as srv, ConnectProxy() as proxy:
+        rc, out, _ = run(capsys, ["options", "--proxy", proxy.url, *base_args(srv, pki, tmp_path)])
+    assert rc == 5 and "proxy generated this response" in out
+
+
+def test_auth_is_not_confirmed_by_bare_200(capsys, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    with MockServer(MockConfig(options_mode="bare-200"), pki) as srv:
+        rc, out, _ = run(capsys, ["auth", "--mailbox-check", *base_args(srv, pki, tmp_path)])
+        assert rc == 5 and "authentication is not confirmed" in out
+        assert posts(srv) == []  # no mailbox check against a non-ActiveSync endpoint
+
+
+def test_version_negotiation_rejects_bare_200(capsys, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    with MockServer(MockConfig(options_mode="bare-200"), pki) as srv:
+        rc, _, err = run(capsys, ["folders", *base_args(srv, pki, tmp_path)])
+        assert rc == 6 and "MS-ASProtocolVersions" in err and "possible cause" in err
+        assert posts(srv) == []
+
+
+@pytest.mark.parametrize(
+    ("mode", "warning"), [("no-server-header", None), ("no-commands", "MS-ASProtocolCommands is missing")]
+)
+def test_optional_headers_do_not_fail_options(capsys, pki, tmp_path, mode, warning) -> None:  # type: ignore[no-untyped-def]
+    # MS-Server-ActiveSync is optional ([MS-ASHTTP] 2.2.2.1.2.5); only MS-ASProtocolVersions is required here.
+    with MockServer(MockConfig(options_mode=mode), pki) as srv:
+        rc, out, _ = run(capsys, ["options", *base_args(srv, pki, tmp_path)])
+    assert rc == 0
+    if warning:
+        assert warning in out
+
+
+# --- console and JSON output are masked by default ----------------------------------------------------
+
+
+@pytest.mark.parametrize("query_format", ["plain", "base64"])
+def test_console_output_masks_user_and_policy_key(capsys, mock_server, pki, tmp_path, query_format) -> None:  # type: ignore[no-untyped-def]
+    args = base_args(mock_server, pki, tmp_path, "-vv", "--query-format", query_format, "--protocol-version", "16.1")
+    seen = []
+    for cmd in (["provision", "--acknowledge"], ["folders"], ["sync", "--folder", "Inbox"], ["options"]):
+        rc, out, err = run(capsys, [*cmd, *args])
+        assert rc == 0, cmd
+        seen += [out, err]
+        rc, data = run_json(capsys, [*cmd, *args])
+        seen.append(json.dumps(data))
+    blob = "\n".join(seen)
+    for secret in ("User=testuser", "testuser", "1111111111", "2222222222", "Passw0rd!"):
+        assert secret not in blob, secret
+    assert "[REDACTED:user:" in blob or query_format == "base64"
+
+
+def test_unmask_shows_the_user_name(capsys, mock_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    args = base_args(mock_server, pki, tmp_path, "--protocol-version", "16.1", "--unmask")
+    _, out, _ = run(capsys, ["folders", *args])
+    assert "User=testuser" in out
+
+
+def test_error_messages_are_masked(capsys, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    with MockServer(MockConfig(require_provisioning=False), pki) as srv:
+        port = srv.port
+    url = f"https://localhost:{port}/Microsoft-Server-ActiveSync"  # server stopped: connection refused
+    args = [a if a != srv.url else url for a in base_args(srv, pki, tmp_path, "--protocol-version", "16.1")]
+    rc, out, err = run(capsys, ["folders", *args])
+    assert rc == 3
+    assert "testuser" not in err and "testuser" not in out
+
+
+def test_inspect_masks_query_user_and_policy_key(capsys, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    raw = (
+        b"POST /Microsoft-Server-ActiveSync?Cmd=FolderSync&User=alice&DeviceId=D1&DeviceType=T HTTP/1.1\r\n"
+        b"Host: h\r\nX-MS-PolicyKey: 3942919513\r\nMS-ASProtocolVersion: 16.1\r\n\r\n"
+    )
+    f = tmp_path / "req.http"
+    f.write_bytes(raw)
+    rc, out, _ = run(capsys, ["inspect", str(f)])
+    assert rc == 0 and "alice" not in out and "3942919513" not in out
+    rc, data = run_json(capsys, ["inspect", str(f)])
+    assert "alice" not in json.dumps(data) and "3942919513" not in json.dumps(data)
+    rc, out, _ = run(capsys, ["inspect", str(f), "--unmask"])
+    assert "alice" in out and "3942919513" in out

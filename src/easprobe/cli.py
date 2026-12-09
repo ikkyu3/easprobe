@@ -15,11 +15,20 @@ from .commands import folders as folders_cmd
 from .commands import misc, provision, sendmail
 from .commands import sync as sync_cmd
 from .config import AUTH_METHODS, EVIDENCE_LEVELS, QUERY_FORMATS, SUPPORTED_PROTOCOL_VERSIONS, TLS_VERSIONS
-from .diagnose import diagnose_http
+from .diagnose import diagnose_http, diagnose_options
 from .errors import EASProbeError, ErrorCategory, SafetyError, UsageError
 from .evidence import write_private
-from .masking import mask_xml, redact_url
-from .render import Printer, exchange_summary, print_diagnosis, print_exchange, print_result, result_json
+from .masking import mask_text, mask_url, mask_xml, redact_url
+from .masking import token as mask_token
+from .render import (
+    Printer,
+    diagnosis_dict,
+    exchange_summary,
+    print_diagnosis,
+    print_exchange,
+    print_result,
+    result_json,
+)
 from .runtime import Runtime, build_runtime, load_cert, settings_from_args
 from .safety import CONFIRM, classify
 from .session import StateStore
@@ -372,7 +381,7 @@ def cmd_connect(args: argparse.Namespace, p: Printer) -> int:
         p.kv("MS-Server-ActiveSync", ex.header("MS-Server-ActiveSync"))
         p.kv("Server header", ex.header("Server"))
         p.kv("Protocol versions", result.versions or None)
-        p.put("http", exchange_summary(ex))
+        p.put("http", exchange_summary(ex, p.unmask))
         p.put("auth_schemes", schemes)
         p.put("protocol_versions", result.versions)
         return 0
@@ -395,23 +404,33 @@ def cmd_options(args: argparse.Namespace, p: Printer) -> int:
         unsupported = [v for v in result.versions if v not in SUPPORTED_PROTOCOL_VERSIONS]
         p.kv("Versions not implemented here", unsupported or None)
         p.line("  ! An OPTIONS response does not prove that authentication or mailbox access succeeded.")
-        if ex.status_code != 200:
+        if ex.status_code == 200 and not result.is_activesync:
+            p.line("  ! HTTP 200, but MS-ASProtocolVersions is missing: this is not an ActiveSync OPTIONS response.")
+            diag = diagnose_options(ex, via_proxy=bool(rt.settings.proxy))
+            print_diagnosis(p, diag)
+            p.put("diagnosis", diagnosis_dict(diag, p.unmask))
+        elif ex.status_code != 200:
             diag = diagnose_http(ex, auth_method=rt.settings.auth, client_cert=rt.client_cert is not None)
             print_diagnosis(p, diag)
-            p.put("diagnosis", diag.as_dict())
+            p.put("diagnosis", diagnosis_dict(diag, p.unmask))
+        elif not result.commands:
+            p.line("  ! MS-ASProtocolCommands is missing ([MS-ASHTTP] 2.2.4.1.2 lists it in OPTIONS responses).")
         p.put(
             "options",
             {
-                "http": exchange_summary(ex),
+                "http": exchange_summary(ex, p.unmask),
                 "versions": result.versions,
                 "commands": result.commands,
                 "server_version": result.server_version,
                 "selected_version": result.selected_version,
+                "activesync_response": result.is_activesync,
             },
         )
-        if ex.status_code == 200 and result.selected_version and rt.settings.protocol_version == "auto":
+        if result.is_activesync and result.selected_version and rt.settings.protocol_version == "auto":
             rt.state.protocol_version = result.selected_version
-        return 0 if ex.status_code == 200 else (4 if ex.status_code in (401, 403) else 5)
+        if result.is_activesync:
+            return 0
+        return 4 if ex.status_code in (401, 403) else 5
     finally:
         rt.save_state()
         rt.close()
@@ -446,22 +465,31 @@ def cmd_auth(args: argparse.Namespace, p: Printer) -> int:
         print_exchange(p, authd.exchange, show_headers=args.verbose > 0)
         code = authd.exchange.status_code
         verdict["authenticated_http_status"] = code
-        if code == 200:
-            msg = "Authenticated OPTIONS returned HTTP 200: the credentials were accepted."
+        accepted = authd.is_activesync
+        if accepted:
+            msg = "Authenticated OPTIONS returned an ActiveSync response (HTTP 200): the credentials were accepted."
+        elif code == 200:
+            msg = "HTTP 200 without ActiveSync headers: authentication is not confirmed."
         else:
             msg = f"Authenticated OPTIONS returned HTTP {code}: {HTTP_STATUS_MEANINGS.get(code or 0, '')}"
         p.kv("Result", msg)
         verdict["http_auth"] = msg
-        if code != 200:
-            diag = diagnose_http(authd.exchange, auth_method=rt.settings.auth, client_cert=rt.client_cert is not None)
+        verdict["activesync_response"] = accepted
+        if not accepted:
+            if code == 200:
+                diag = diagnose_options(authd.exchange, via_proxy=bool(rt.settings.proxy))
+            else:
+                diag = diagnose_http(
+                    authd.exchange, auth_method=rt.settings.auth, client_cert=rt.client_cert is not None
+                )
             print_diagnosis(p, diag)
-            verdict["diagnosis"] = diag.as_dict()
-        if authd.selected_version and rt.settings.protocol_version == "auto" and code == 200:
+            verdict["diagnosis"] = diagnosis_dict(diag, p.unmask)
+        if accepted and authd.selected_version and rt.settings.protocol_version == "auto":
             rt.state.protocol_version = authd.selected_version
 
         if args.mailbox_check:
-            if code != 200:
-                p.line("  ! Skipping mailbox check because authentication did not succeed.")
+            if not accepted:
+                p.line("  ! Skipping mailbox check because authentication was not confirmed.")
             else:
                 _device_notice(rt, p)
                 p.heading("3. Mailbox check (FolderSync SyncKey 0)")
@@ -483,7 +511,9 @@ def cmd_auth(args: argparse.Namespace, p: Printer) -> int:
         else:
             p.line("  ! Use --mailbox-check to verify mailbox access (OPTIONS alone does not prove it).")
         p.put("auth", verdict)
-        return 0 if code == 200 else 4
+        if accepted:
+            return 0
+        return 4 if code in (401, 403) else 5
     finally:
         rt.save_state()
         rt.close()
@@ -953,7 +983,7 @@ def cmd_autodiscover(args: argparse.Namespace, p: Printer) -> int:
                 p.line(f"  ! {problem}")
             diag = diagnose_http(ex, auth_method=rt.settings.auth, client_cert=rt.client_cert is not None)
             print_diagnosis(p, diag)
-            p.put("diagnosis", diag.as_dict())
+            p.put("diagnosis", diagnosis_dict(diag, p.unmask))
             return 4 if ex.status_code in (401, 403) else 5
         assert resp_root is not None
         if args.show_xml:
@@ -1000,7 +1030,7 @@ def cmd_autodiscover(args: argparse.Namespace, p: Printer) -> int:
                 "error_status": res.error_status,
                 "error_code": res.error_code,
                 "error_message": res.error_message,
-                "http": exchange_summary(ex),
+                "http": exchange_summary(ex, p.unmask),
             },
         )
         return 0 if res.kind in ("settings", "redirect") else 6
@@ -1077,19 +1107,25 @@ def cmd_inspect(args: argparse.Namespace, p: Printer) -> int:
         command = None
         if item.request:
             r = item.request
-            p.line(f"  Request: {r.method} {r.target}")
-            entry["request"] = {"method": r.method, "target": r.target, "headers": mask_headers(r.headers)}
+            target = r.target if args.unmask else mask_url(r.target)
+            p.line(f"  Request: {r.method} {target}")
+            entry["request"] = {"method": r.method, "target": target, "headers": mask_headers(r.headers)}
             if r.query:
                 try:
                     q = parse_query(r.query)
                     command = q.command
+                    policy_key = q.policy_key if q.policy_key is not None else r.header("X-MS-PolicyKey")
+                    user = q.user
+                    if not args.unmask:
+                        user = mask_token(user, "user") if user else None
+                        policy_key = mask_token(str(policy_key), "policykey") if policy_key is not None else None
                     p.kv("Query format", q.encoding, 4)
                     p.kv("Cmd", q.command, 4)
-                    p.kv("User", q.user, 4)
+                    p.kv("User", user, 4)
                     p.kv("DeviceId", q.device_id, 4)
                     p.kv("DeviceType", q.device_type, 4)
                     p.kv("Protocol version", q.protocol_version or r.header("MS-ASProtocolVersion"), 4)
-                    p.kv("PolicyKey", q.policy_key if q.policy_key is not None else r.header("X-MS-PolicyKey"), 4)
+                    p.kv("PolicyKey", policy_key, 4)
                     p.kv(
                         "Parameters",
                         {k: (v.hex() if isinstance(v, bytes) else v) for k, v in q.parameters.items()} or None,
@@ -1299,7 +1335,11 @@ def main(argv: list[str] | None = None) -> int:
     if not args.command:
         parser.print_help()
         return 2
-    p = Printer(json_mode=getattr(args, "json", False), verbose=getattr(args, "verbose", 0))
+    p = Printer(
+        json_mode=getattr(args, "json", False),
+        verbose=getattr(args, "verbose", 0),
+        unmask=getattr(args, "unmask", False),
+    )
     for attr in ("show_xml", "show_wbxml", "unmask"):
         if not hasattr(args, attr):
             setattr(args, attr, False)
@@ -1308,13 +1348,16 @@ def main(argv: list[str] | None = None) -> int:
         p.flush_json()
         return rc
     except EASProbeError as exc:
+        # Error texts can quote URLs (e.g. from urllib3) that contain the User= parameter.
+        shown = (lambda t: t) if p.unmask else mask_text
+        message, causes = shown(exc.message), [shown(c) for c in exc.causes]
         p.put(
             "error",
-            {"category": exc.category.value, "message": exc.message, "possible_causes": exc.causes, "hint": exc.hint},
+            {"category": exc.category.value, "message": message, "possible_causes": causes, "hint": exc.hint},
         )
         p.flush_json()
-        print(f"error [{exc.category.value}]: {exc.message}", file=sys.stderr)
-        for cause in exc.causes:
+        print(f"error [{exc.category.value}]: {message}", file=sys.stderr)
+        for cause in causes:
             print(f"possible cause (not verified): {cause}", file=sys.stderr)
         if exc.hint:
             print(f"hint: {exc.hint}", file=sys.stderr)

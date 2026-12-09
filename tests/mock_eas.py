@@ -187,6 +187,9 @@ class MockConfig:
     # "html-200" (gateway login page), "iis-403.7", "challenge-less-401", "empty-200".
     gateway: str | None = None
     autodiscover: str = "settings"  # settings | redirect | error | framework-error
+    # OPTIONS variants: "bare-200" (HTTP 200 without ActiveSync headers, as a proxy might answer),
+    # "no-commands" (no MS-ASProtocolCommands), "no-server-header" (no optional MS-Server-ActiveSync).
+    options_mode: str = "normal"
 
 
 class MockState:
@@ -273,18 +276,23 @@ class Handler(BaseHTTPRequestHandler):
     def do_OPTIONS(self) -> None:
         self._record(b"")
         cfg: MockConfig = self.server.mock.cfg
+        if cfg.options_mode == "bare-200":
+            self._raw(200, b"", None, extra=[("Server", "ProxyStub")])
+            return
         if not self._authenticated():
             self._challenge()
             return
         self.send_response(200)
-        self.send_header("MS-Server-ActiveSync", "15.20.0000.000-mock")
+        if cfg.options_mode != "no-server-header":
+            self.send_header("MS-Server-ActiveSync", "15.20.0000.000-mock")
         self.send_header("MS-ASProtocolVersions", cfg.versions)
-        self.send_header(
-            "MS-ASProtocolCommands",
-            "Sync,SendMail,SmartForward,SmartReply,GetAttachment,FolderSync,FolderCreate,FolderDelete,"
-            "FolderUpdate,MoveItems,GetItemEstimate,MeetingResponse,Search,Settings,Ping,ItemOperations,"
-            "Provision,ResolveRecipients,ValidateCert,Find",
-        )
+        if cfg.options_mode != "no-commands":
+            self.send_header(
+                "MS-ASProtocolCommands",
+                "Sync,SendMail,SmartForward,SmartReply,GetAttachment,FolderSync,FolderCreate,FolderDelete,"
+                "FolderUpdate,MoveItems,GetItemEstimate,MeetingResponse,Search,Settings,Ping,ItemOperations,"
+                "Provision,ResolveRecipients,ValidateCert,Find",
+            )
         if cfg.set_cookie:
             self.send_header("Set-Cookie", "X-MockCookie=abc123; path=/; secure; HttpOnly")
         self.send_header("Content-Length", "0")
@@ -761,10 +769,10 @@ class Handler(BaseHTTPRequestHandler):
 
 class MockServer:
     def __init__(
-        self, cfg: MockConfig, pki: PKI | None, *, require_client_cert: bool = False, tls: bool = True
+        self, cfg: MockConfig, pki: PKI | None, *, require_client_cert: bool = False, tls: bool = True, port: int = 0
     ) -> None:
         self.mock = MockState(cfg)
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self.httpd.mock = self.mock  # type: ignore[attr-defined]
         self.httpd.daemon_threads = True
         if tls:
@@ -787,3 +795,34 @@ class MockServer:
     def __exit__(self, *exc: Any) -> None:
         self.httpd.shutdown()
         self.httpd.server_close()
+
+
+def main() -> None:
+    """Run the mock server by hand, e.g. to test EASProbe through Burp Suite (see docs/testing.md)."""
+    import argparse
+    import time
+
+    ap = argparse.ArgumentParser(description="Local mock ActiveSync server for EASProbe tests (not Exchange).")
+    ap.add_argument("--port", type=int, default=8443, help="port on 127.0.0.1 (default 8443)")
+    ap.add_argument("--pki-dir", default="mock-pki", help="where to write the generated test CA and certificates")
+    ap.add_argument("--require-client-cert", action="store_true", help="require a TLS client certificate")
+    ap.add_argument("--no-provisioning", action="store_true", help="do not require Provision before other commands")
+    args = ap.parse_args()
+    pki = make_pki(Path(args.pki_dir))
+    cfg = MockConfig(require_provisioning=not args.no_provisioning)
+    with MockServer(cfg, pki, require_client_cert=args.require_client_cert, port=args.port) as srv:
+        print(f"URL:                {srv.url}")
+        print(f"User / password:    {cfg.username} / {cfg.password}")
+        print(f"Test CA:            {pki.ca_pem}")
+        print(f"Client certificate: {pki.client_p12} (password p12pass), {pki.client_pem_combined}")
+        print(f"Client cert needed: {'yes' if args.require_client_cert else 'no'}")
+        print("Press Ctrl+C to stop.", flush=True)
+        try:
+            while True:
+                time.sleep(3600)
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()
