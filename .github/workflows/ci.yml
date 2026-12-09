@@ -89,11 +89,15 @@ jobs:
       - run: python -m build
       - run: twine check dist/*
       - name: Install the wheel with pipx and smoke-test the CLI
+        # The runner image points PIPX_HOME at /opt/pipx, which a pip-installed pipx cannot write to.
+        env:
+          PIPX_HOME: ${{ runner.temp }}/pipx
+          PIPX_BIN_DIR: ${{ runner.temp }}/pipx/bin
         run: |
-          python -m pip install pipx
+          python -m pip install pipx==1.19.3
           python -m pipx install dist/*.whl
-          easprobe --version
-          easprobe encode examples/foldersync.xml --hex
+          "$PIPX_BIN_DIR/easprobe" --version
+          "$PIPX_BIN_DIR/easprobe" encode examples/foldersync.xml --hex
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
