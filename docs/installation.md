@@ -26,15 +26,21 @@ sudo apt install -y pipx
 ```
 
 ```bash
+pipx install easprobe
+```
+
+```bash
+pipx ensurepath
+```
+
+To install from a source checkout instead (for example an unreleased commit):
+
+```bash
 git clone https://github.com/ikkyu3/easprobe.git && cd easprobe
 ```
 
 ```bash
 pipx install .
-```
-
-```bash
-pipx ensurepath
 ```
 
 Open a new shell, then check the installation:
@@ -63,7 +69,7 @@ For development, use `pip install -e ".[dev]"` instead.
 
 ## Other systems
 
-Use the same commands on Debian and Ubuntu. On macOS and Windows, `pipx install .` or a virtual
+Use the same commands on Debian and Ubuntu. On macOS and Windows, `pipx install easprobe` or a virtual
 environment should work; the automated tests pass there in GitHub Actions (Python 3.13), but the tool
 has not been used by hand on either. On Windows the POSIX permission checks
 described below are skipped; protect the state and evidence directories with NTFS permissions.

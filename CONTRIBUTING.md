@@ -44,4 +44,6 @@ ruff check src tests && ruff format --check src tests && mypy && pytest
 
 - Small, focused pull requests with a clear description and tests.
 - Update `CHANGELOG.md` under "Unreleased".
+- Releases are published by the maintainers: creating a GitHub Release runs
+  `.github/workflows/publish.yml`, which uploads to PyPI with Trusted Publishing.
 - By contributing you agree that your contribution is licensed under the MIT License.

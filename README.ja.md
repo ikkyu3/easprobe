@@ -8,7 +8,7 @@ EASProbe は、Microsoft Exchange ActiveSync (EAS) の通信を調査・トラ�
 
 診断の許可を得たサーバーに対するセキュリティ診断やトラブルシューティングでの利用を想定しています。POST リクエストを送るコマンドは、テストアカウントに ActiveSync のデバイスパートナーシップを作成します。このパートナーシップは管理者から確認できます。
 
-バージョン 0.1.0 は未リリースです。ローカルのモックサーバー(自動テストと、Kali Linux 上での Burp Suite 経由を含む手動確認)と、Microsoft の仕様書に掲載された例で試験しています。**実際の Exchange Server での動作確認はまだ行っていません。** 詳しくは[互換性と制限事項](#互換性と制限事項)を参照してください。
+バージョン 0.1.0 は**実験的なアルファ版**です。ローカルのモックサーバー(自動テストと、Kali Linux 上での Burp Suite 経由を含む手動確認)と、Microsoft の仕様書に掲載された例で試験しています。**実際の Exchange Server での動作確認はまだ行っていません。** 0.x の間は、コマンドラインのオプションや出力形式が変わる可能性があります。詳しくは[互換性と制限事項](#互換性と制限事項)を参照してください。
 
 ## 機能
 
@@ -33,17 +33,17 @@ EASProbe は、Microsoft Exchange ActiveSync (EAS) の通信を調査・トラ�
 
 ## インストール
 
-Python 3.11 以上が必要です。PyPI では公開していないため、リポジトリからインストールします。
+Python 3.11 以上が必要です。[PyPI](https://pypi.org/project/easprobe/) で公開しているリリースを pipx でインストールします。
 
 ```bash
-git clone https://github.com/ikkyu3/easprobe.git && cd easprobe
+pipx install easprobe
 ```
 
 ```bash
-pipx install .
+easprobe --version
 ```
 
-Kali Linux では、先に `sudo apt install pipx` で pipx をインストールしてください。仮想環境での利用、ファイルの保存先、アンインストール方法は [docs/installation.md](docs/installation.md) を参照してください。
+Kali Linux では、先に `sudo apt install pipx` で pipx をインストールしてください。ソースからインストールする場合は、クローンしたリポジトリで `pipx install .` を実行します。仮想環境での利用、ファイルの保存先、アンインストール方法は [docs/installation.md](docs/installation.md) を参照してください。
 
 ## クイックスタート
 

@@ -38,10 +38,10 @@ Add `--evidence-dir ./evidence` to every command to keep a record (step 13).
 **Command**
 
 ```bash
-pipx install . && easprobe --version
+pipx install easprobe && easprobe --version
 ```
 
-**Input:** a checkout of the repository; Python 3.11+.
+**Input:** Python 3.11+ (or run `pipx install .` in a checkout of the repository).
 **Expected result:** `easprobe 0.1.0`.
 **If it fails:** see [installation.md](installation.md). On Kali, install pipx with apt first.
 **Limits:** none.

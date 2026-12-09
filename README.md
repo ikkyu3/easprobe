@@ -1,6 +1,6 @@
 # EASProbe
 
-[日本語](README.ja.md)
+[日本語](https://github.com/ikkyu3/easprobe/blob/main/README.ja.md)
 
 ## Overview
 
@@ -12,9 +12,10 @@ It is intended for authorised security assessments and troubleshooting of server
 to test. Commands that send POST requests create an ActiveSync device partnership for the test
 account; administrators can see it.
 
-Version 0.1.0 is unreleased. It has been tested against a local mock server (automatically, and by
-hand on Kali Linux, including through Burp Suite) and against examples from the Microsoft
-specifications. **It has not been tested against a real Exchange server.** See
+Version 0.1.0 is an **experimental alpha release**. It has been tested against a local mock server
+(automatically, and by hand on Kali Linux, including through Burp Suite) and against examples from
+the Microsoft specifications. **It has not been tested against a real Exchange server.** Command-line
+options and output formats may change in later 0.x versions. See
 [Compatibility and Limitations](#compatibility-and-limitations).
 
 ## Features
@@ -47,23 +48,25 @@ specifications. **It has not been tested against a real Exchange server.** See
   NTLM/Negotiate tokens. Message bodies are shown only with `--show-body` or `--unmask`. `--mask`
   also masks the user name, PolicyKey and personal data.
 - Evidence files are masked at the default `redacted` level and written with owner-only
-  permissions. [docs/limitations.md](docs/limitations.md#evidence-and-masking) lists what stays
+  permissions. [docs/limitations.md](https://github.com/ikkyu3/easprobe/blob/main/docs/limitations.md#evidence-and-masking) lists what stays
   readable.
 
 ## Installation
 
-Python 3.11 or later is required. EASProbe is not on PyPI; install it from the repository:
+Python 3.11 or later is required. Install the release from
+[PyPI](https://pypi.org/project/easprobe/) with pipx:
 
 ```bash
-git clone https://github.com/ikkyu3/easprobe.git && cd easprobe
+pipx install easprobe
 ```
 
 ```bash
-pipx install .
+easprobe --version
 ```
 
-On Kali Linux, install pipx first with `sudo apt install pipx`. Virtual environments, file locations
-and uninstalling are covered in [docs/installation.md](docs/installation.md).
+On Kali Linux, install pipx first with `sudo apt install pipx`. To install from a source checkout
+instead, run `pipx install .` in the cloned repository. Virtual environments, file locations and
+uninstalling are covered in [docs/installation.md](https://github.com/ikkyu3/easprobe/blob/main/docs/installation.md).
 
 ## Quick Start
 
@@ -101,8 +104,8 @@ easprobe sync --folder Inbox --url "$EAS_URL" -u testuser@lab.example --password
 `sync --folder Inbox` needs the folder list, so run `easprobe folders` with the same options once
 before it.
 
-Options you repeat can go in a TOML profile ([examples/profile.toml](examples/profile.toml)) passed
-with `--config`. [docs/quickstart-security-assessment.md](docs/quickstart-security-assessment.md)
+Options you repeat can go in a TOML profile ([examples/profile.toml](https://github.com/ikkyu3/easprobe/blob/main/examples/profile.toml)) passed
+with `--config`. [docs/quickstart-security-assessment.md](https://github.com/ikkyu3/easprobe/blob/main/docs/quickstart-security-assessment.md)
 walks through a full assessment.
 
 ## Commands
@@ -171,7 +174,7 @@ Supported formats:
 Passwords for the key or PKCS#12 file are prompted for, or read from `--cert-password-file`. The key
 reaches OpenSSL through an owner-only temporary file, encrypted with a one-time passphrase.
 `connect` reports whether the server asked for a certificate, during the handshake or after the
-HTTP request. See [docs/client-certificates.md](docs/client-certificates.md).
+HTTP request. See [docs/client-certificates.md](https://github.com/ikkyu3/easprobe/blob/main/docs/client-certificates.md).
 
 ## WBXML Encoding and Decoding
 
@@ -206,14 +209,14 @@ easprobe folders --url "$EAS_URL" -u testuser@lab.example --password-file ~/.eas
   re-encoding.
 
 Tested by hand with Burp Suite Community Edition against the mock server only; NTLM through Burp has
-not been tested. See [docs/burp.md](docs/burp.md).
+not been tested. See [docs/burp.md](https://github.com/ikkyu3/easprobe/blob/main/docs/burp.md).
 
 ## Compatibility and Limitations
 
 | | Implemented | Tested |
 |---|---|---|
 | EAS 14.0, 14.1, 16.0, 16.1 | yes | mock server and specification examples only |
-| Exchange Server 2019 | design target | **not tested** ([docs/live-exchange-validation.md](docs/live-exchange-validation.md)) |
+| Exchange Server 2019 | design target | **not tested** ([docs/live-exchange-validation.md](https://github.com/ikkyu3/easprobe/blob/main/docs/live-exchange-validation.md)) |
 | Exchange Server Subscription Edition | expected to match 2019 | **not tested** |
 | Burp Suite | proxy support | manually against the mock server (Community Edition v2026.8): HTTPS interception, PKCS#12 client certificate in Burp, `inspect` of saved items. NTLM through Burp **not tested** |
 | Ubuntu 24.04, Python 3.11–3.13 | yes | yes |
@@ -228,23 +231,23 @@ Not implemented:
 - following Autodiscover redirects.
 
 Policy settings that apply to a device (password, encryption, camera and so on) are reported as not
-met, because EASProbe does not enforce them. See [docs/limitations.md](docs/limitations.md).
+met, because EASProbe does not enforce them. See [docs/limitations.md](https://github.com/ikkyu3/easprobe/blob/main/docs/limitations.md).
 
 ## Documentation
 
-- [docs/installation.md](docs/installation.md): installation, Kali Linux, file locations
-- [docs/quickstart-security-assessment.md](docs/quickstart-security-assessment.md): a basic
+- [docs/installation.md](https://github.com/ikkyu3/easprobe/blob/main/docs/installation.md): installation, Kali Linux, file locations
+- [docs/quickstart-security-assessment.md](https://github.com/ikkyu3/easprobe/blob/main/docs/quickstart-security-assessment.md): a basic
   assessment
-- [docs/live-exchange-validation.md](docs/live-exchange-validation.md): validation against Exchange
+- [docs/live-exchange-validation.md](https://github.com/ikkyu3/easprobe/blob/main/docs/live-exchange-validation.md): validation against Exchange
   2019
-- [docs/burp.md](docs/burp.md): Burp Suite
-- [docs/client-certificates.md](docs/client-certificates.md): client certificates
-- [docs/limitations.md](docs/limitations.md): limitations and known issues
-- [docs/spec-references.md](docs/spec-references.md): specification sections per feature
-- [docs/testing.md](docs/testing.md): running the tests
-- [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), [CHANGELOG.md](CHANGELOG.md)
+- [docs/burp.md](https://github.com/ikkyu3/easprobe/blob/main/docs/burp.md): Burp Suite
+- [docs/client-certificates.md](https://github.com/ikkyu3/easprobe/blob/main/docs/client-certificates.md): client certificates
+- [docs/limitations.md](https://github.com/ikkyu3/easprobe/blob/main/docs/limitations.md): limitations and known issues
+- [docs/spec-references.md](https://github.com/ikkyu3/easprobe/blob/main/docs/spec-references.md): specification sections per feature
+- [docs/testing.md](https://github.com/ikkyu3/easprobe/blob/main/docs/testing.md): running the tests
+- [CONTRIBUTING.md](https://github.com/ikkyu3/easprobe/blob/main/CONTRIBUTING.md), [SECURITY.md](https://github.com/ikkyu3/easprobe/blob/main/SECURITY.md), [CHANGELOG.md](https://github.com/ikkyu3/easprobe/blob/main/CHANGELOG.md)
 
 ## License
 
-MIT License, see [LICENSE](LICENSE). Microsoft and Exchange are trademarks of Microsoft Corporation;
+MIT License, see [LICENSE](https://github.com/ikkyu3/easprobe/blob/main/LICENSE). Microsoft and Exchange are trademarks of Microsoft Corporation;
 this project is not affiliated with Microsoft.

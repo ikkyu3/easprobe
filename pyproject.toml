@@ -51,6 +51,9 @@ easprobe = "easprobe.cli:main"
 
 [project.urls]
 Homepage = "https://github.com/ikkyu3/easprobe"
+Documentation = "https://github.com/ikkyu3/easprobe/tree/main/docs"
+Changelog = "https://github.com/ikkyu3/easprobe/blob/main/CHANGELOG.md"
+Source = "https://github.com/ikkyu3/easprobe"
 Issues = "https://github.com/ikkyu3/easprobe/issues"
 
 [tool.setuptools.packages.find]

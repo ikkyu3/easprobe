@@ -6,10 +6,11 @@ whether it changes anything on the server.
 ## 1. Install
 
 ```bash
-sudo apt install -y pipx && pipx install . && pipx ensurepath
+sudo apt install -y pipx && pipx install easprobe && pipx ensurepath
 ```
 
-Run this from a checkout of the repository. Details are in [installation.md](installation.md).
+To install from a checkout of the repository, use `pipx install .` instead. Details are in
+[installation.md](installation.md).
 
 ## 2. What you need before connecting
 
