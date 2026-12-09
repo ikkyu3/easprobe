@@ -144,7 +144,8 @@ easprobe sync --folder Inbox --config lab.toml
 easprobe fetch --folder Inbox --server-id 1:1 --show-body --config lab.toml
 ```
 
-Subjects and senders are masked unless `--unmask` is given. `sync` only downloads changes; it never
+Subjects and senders are shown (use `--mask` to replace them with tokens); message bodies are shown
+only with `fetch --show-body` or `sync --show-body`. `sync` only downloads changes; it never
 sends Add, Change or Delete. SyncKeys are stored per endpoint, user and DeviceId. If the server
 reports an invalid key (Sync Status 3, FolderSync Status 9), the stored key is reset; run the
 command again, or use `--reset`.

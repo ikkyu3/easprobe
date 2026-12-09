@@ -86,6 +86,58 @@ def test_mask_contacts_namespace() -> None:
     assert "Don" not in ET.tostring(masking.mask_xml(root), encoding="unicode")
 
 
+def test_mask_secret_header_keeps_protocol_values() -> None:
+    assert masking.mask_secret_header("Authorization", "Basic dXNlcjpwYXNz") == "Basic [REDACTED]"
+    assert masking.mask_secret_header("Proxy-Authorization", "NTLM TlRMTVNTUAAB") == "NTLM [REDACTED]"
+    assert masking.mask_secret_header("Cookie", "a=1; b=2") == "a=[REDACTED]; b=[REDACTED]"
+    assert masking.mask_secret_header("Set-Cookie", "s=xyz; path=/") == "s=[REDACTED]; path=/"
+    assert "TTTT" not in masking.mask_secret_header("WWW-Authenticate", "Negotiate " + "T" * 60)
+    assert masking.mask_secret_header("X-MS-PolicyKey", "3942919513") == "3942919513"
+    loc = "https://mail.example.test/Microsoft-Server-ActiveSync?Cmd=Sync&User=alice"
+    assert masking.mask_secret_header("Location", loc) == loc
+    assert masking.mask_secret_header("Location", "https://u:pw@h/x") == "https://[REDACTED]@h/x"
+
+
+def test_mask_secret_text_keeps_addresses_and_user() -> None:
+    t = "Authorization: Basic dXNlcjpwYXNz\nCookie: a=b\nproxy http://bob:pw@proxy:8080 ?User=alice alice@example.test"
+    out = masking.mask_secret_text(t)
+    assert "dXNlcjpwYXNz" not in out and "a=b" not in out and "bob:pw" not in out
+    assert "http://[REDACTED]@proxy:8080" in out
+    assert "User=alice" in out and "alice@example.test" in out
+    assert "bob:pw" not in masking.mask_text(t)
+
+
+def test_mask_content_xml_keeps_protocol_and_personal_values() -> None:
+    root = parse_xml(
+        "<Sync xmlns='AirSync' xmlns:e='Email' xmlns:b='AirSyncBase' xmlns:p='Provision'>"
+        "<e:Subject>Secret plan</e:Subject><b:Body><b:Data>body text</b:Data></b:Body>"
+        "<p:PolicyKey>3942919513</p:PolicyKey><SyncKey>5</SyncKey></Sync>"
+    )
+    xml = ET.tostring(masking.mask_content_xml(root), encoding="unicode")
+    assert "Secret plan" in xml and "3942919513" in xml and ">5<" in xml
+    assert "body text" not in xml and "[REDACTED content, 9 chars]" in xml
+    assert root.findtext("{AirSyncBase}Body/{AirSyncBase}Data") == "body text"
+
+
+def test_console_modes() -> None:
+    root = parse_xml(
+        "<Settings xmlns='Settings'><Password>pw</Password><UserDisplayName>A</UserDisplayName></Settings>"
+    )
+    url = "https://h/Microsoft-Server-ActiveSync?Cmd=Sync&User=alice"
+    assert masking.console_url(url, "analysis") == url
+    assert "alice" not in (masking.console_url(url, "mask") or "")
+    assert masking.console_value("alice", "analysis") == "alice"
+    assert masking.console_value("alice", "mask") != "alice"
+    assert masking.console_value(None, "mask") is None
+    analysis = ET.tostring(masking.console_xml(root, "analysis"), encoding="unicode")
+    assert ">pw<" not in analysis and ">A<" in analysis
+    assert ">A<" not in ET.tostring(masking.console_xml(root, "mask"), encoding="unicode")
+    assert masking.console_xml(root, "unmask") is root
+    for mode in ("analysis", "mask", "unmask"):
+        headers = dict(masking.console_headers([("Authorization", "Basic abc"), ("Cookie", "c=1")], mode))
+        assert headers == {"Authorization": "Basic [REDACTED]", "Cookie": "c=[REDACTED]"}
+
+
 # --- safety ---------------------------------------------------------------------
 
 

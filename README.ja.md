@@ -28,7 +28,8 @@ EASProbe は、Microsoft Exchange ActiveSync (EAS) の通信を調査・トラ�
   - 状態を変更する操作には確認が必要です。
   - 削除とリモートワイプへの応答は拒否します。
 - 応答を成功と判定するのは、ルート要素がコマンドと一致し、仕様上必須の Status がすべて存在して成功を示し、本文が切り詰められていない場合だけです。
-- 出力は既定でマスクします。表示するのは既知のプロトコル値だけで、認証情報、Cookie、ユーザー名、PolicyKey、メール本文、未知の値は置き換えます。証跡ファイルは所有者だけがアクセスできる権限で作成します。マスクせずに残る項目は [docs/limitations.md](docs/limitations.md#evidence-and-masking) を参照してください。
+- コンソールと `--json` の出力には、プロトコル解析に必要な値(ユーザー名、URL、DeviceId、PolicyKey、SyncKey)をそのまま表示します。パスワード、`Authorization` の認証情報、Cookie、NTLM/Negotiate のトークンは常にマスクします。メール本文は `--show-body` または `--unmask` を指定した場合だけ表示します。`--mask` を指定すると、ユーザー名、PolicyKey、個人情報もマスクします。
+- 証跡ファイルは既定の `redacted` レベルでマスクし、所有者だけがアクセスできる権限で作成します。マスクせずに残る項目は [docs/limitations.md](docs/limitations.md#evidence-and-masking) を参照してください。
 
 ## インストール
 
@@ -100,6 +101,17 @@ easprobe sync --folder Inbox --url "$EAS_URL" -u testuser@lab.example --password
 | `codepages`、`cert-info`、`state` | コードページ表、証明書の情報、保存された状態 | なし |
 
 すべてのオプションは `easprobe COMMAND --help` で確認できます。
+
+ネットワーク系コマンドの出力オプション(`inspect` では `--mask` と `--unmask`)は次のとおりです。
+
+| オプション | 効果 |
+|---|---|
+| `--json` | テキストの代わりに機械可読な JSON を出力 |
+| `-v` | HTTP ヘッダーを表示(`Authorization`、Cookie、NTLM/Negotiate のデータはマスク) |
+| `--show-xml` | 要求と応答の XML を表示(メール本文、MIME、パスワードは長さだけを表示) |
+| `--show-wbxml` | WBXML をそのまま 16 進ダンプで表示(マスクなし) |
+| `--mask` | ユーザー名、PolicyKey、アドレス、件名などの個人情報も、証跡ファイルと同様にマスク |
+| `--unmask` | XML 内のメール本文、MIME、パスワードも表示(認証情報と Cookie はマスクしたまま) |
 
 終了コード:
 

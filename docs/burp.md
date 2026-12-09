@@ -87,7 +87,9 @@ For each item, `inspect` shows:
 - the WBXML body as XML;
 - every EAS Status with its meaning.
 
-Personal data is masked unless `--unmask` is given.
+The user name, PolicyKey and other protocol values are shown; credentials, cookies, NTLM data and
+message content (bodies, MIME, passwords) are masked. `--mask` also masks the user name, PolicyKey
+and personal data; `--unmask` also shows message content.
 
 To get the bodies as files:
 
@@ -97,8 +99,9 @@ easprobe inspect saved-items.xml --extract work/ --unmask
 
 This writes `NNN-<Command>-request.wbxml` and `.xml`, and the same for responses. The `.wbxml`
 files are byte-for-byte copies of the captured bodies. The directory is created with mode 0700 and
-the files with 0600. Without `--unmask`, the `.xml` files are masked and therefore not suitable for
-re-encoding.
+the files with 0600. Without `--unmask`, message content (bodies, MIME, passwords) in the `.xml`
+files is replaced by a placeholder, and with `--mask` personal data and the PolicyKey are replaced
+as well; such files are not suitable for re-encoding.
 
 A single body saved from Burp (*Copy to file* on the request or response body) can be decoded
 directly:
@@ -172,5 +175,6 @@ Burp projects and saved items contain everything sent and received in clear text
 - mail content.
 
 Store them like the evidence written with `--evidence-level full`: encrypted, access-restricted,
-and deleted when the engagement ends. EASProbe's own console output and default evidence are
-masked, but the raw `.wbxml` files written by `inspect --extract` are not.
+and deleted when the engagement ends. EASProbe's console output masks credentials and message
+content, and its default evidence is masked, but the raw `.wbxml` files written by
+`inspect --extract` are not.

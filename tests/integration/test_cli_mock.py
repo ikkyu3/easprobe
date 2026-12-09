@@ -128,10 +128,13 @@ def test_full_flow_with_persisted_state(capsys, mock_server, pki, tmp_path) -> N
 
     rc, out, _ = run(capsys, ["sync", "--folder", "Inbox", *args])
     assert rc == 0
-    assert "Confidential subject" not in out and "[REDACTED:pii:" in out  # masked by default
+    assert "Confidential subject" in out and "alice@example.test" in out  # shown for analysis by default
+    assert "Secret body text" not in out  # bodies only with --show-body
     assert run(capsys, ["estimate", "--folder", "Inbox", *args])[0] == 0
     rc, out, _ = run(capsys, ["settings", *args])
-    assert rc == 0 and "testuser@example.test" not in out
+    assert rc == 0 and "testuser@example.test" in out
+    rc, out, _ = run(capsys, ["settings", "--mask", *args])
+    assert rc == 0 and "testuser@example.test" not in out and "[REDACTED:pii:" in out
     assert run(capsys, ["fetch", "--folder", "Inbox", "--server-id", "1:1", *args])[0] == 0
 
     # Device identity is stable across runs and is a generated test identifier.
@@ -512,11 +515,13 @@ def test_autodiscover_settings(capsys, pki, tmp_path) -> None:  # type: ignore[n
         assert rc == 0
         assert f"https://localhost:{srv.port}/Microsoft-Server-ActiveSync" in out
         assert "cert.example.test/CertEnroll  (different host; not contacted)" in out
-        assert "Test User" not in out  # masked
+        assert "Test User" in out and "testuser@example.test" in out  # shown by default
         req = srv.mock.requests[-1]
         assert req["headers"]["Content-Type"] == "text/xml"
         assert b"mobilesync/responseschema/2006" in req["body"]
         assert len(srv.mock.requests) == 1
+        rc, out, _ = run(capsys, ["autodiscover", "--mask", *_ad_args(srv, pki, tmp_path)])
+        assert rc == 0 and "Test User" not in out and "[REDACTED:pii:" in out
 
 
 @pytest.mark.parametrize(
@@ -819,12 +824,12 @@ def test_optional_headers_do_not_fail_options(capsys, pki, tmp_path, mode, warni
         assert warning in out
 
 
-# --- console and JSON output are masked by default ----------------------------------------------------
+# --- console and JSON output: analysis (default), --mask and --unmask ---------------------------------
+
+CREDENTIALS = ("Passw0rd!", "dGVzdHVzZXI6UGFzc3cwcmQh", "abc123")  # password, Basic blob, cookie value
 
 
-@pytest.mark.parametrize("query_format", ["plain", "base64"])
-def test_console_output_masks_user_and_policy_key(capsys, mock_server, pki, tmp_path, query_format) -> None:  # type: ignore[no-untyped-def]
-    args = base_args(mock_server, pki, tmp_path, "-vv", "--query-format", query_format, "--protocol-version", "16.1")
+def _console_blob(capsys: pytest.CaptureFixture[str], args: list[str]) -> str:
     seen = []
     for cmd in (["provision", "--acknowledge"], ["folders"], ["sync", "--folder", "Inbox"], ["options"]):
         rc, out, err = run(capsys, [*cmd, *args])
@@ -832,38 +837,81 @@ def test_console_output_masks_user_and_policy_key(capsys, mock_server, pki, tmp_
         seen += [out, err]
         rc, data = run_json(capsys, [*cmd, *args])
         seen.append(json.dumps(data))
-    blob = "\n".join(seen)
-    for secret in ("User=testuser", "testuser", "1111111111", "2222222222", "Passw0rd!"):
+    return "\n".join(seen)
+
+
+@pytest.mark.parametrize("query_format", ["plain", "base64"])
+def test_default_output_shows_protocol_values_but_no_credentials(capsys, pki, tmp_path, query_format) -> None:  # type: ignore[no-untyped-def]
+    with MockServer(MockConfig(set_cookie=True), pki) as srv:
+        args = base_args(srv, pki, tmp_path, "-vv", "--show-xml", "--query-format", query_format)
+        blob = _console_blob(capsys, [*args, "--protocol-version", "16.1"])
+    for value in ("2222222222", "Confidential subject", "alice@example.test"):
+        assert value in blob, value
+    if query_format == "plain":
+        assert "User=testuser" in blob
+    for secret in CREDENTIALS:
+        assert secret not in blob, secret
+    assert "Authorization: Basic [REDACTED]" in blob and "X-MockCookie=[REDACTED]" in blob
+    assert "Secret body text" not in blob and "[REDACTED content," in blob  # message content
+    assert "[REDACTED:pii:" not in blob and "[REDACTED:policykey:" not in blob
+
+
+@pytest.mark.parametrize("query_format", ["plain", "base64"])
+def test_mask_option_masks_user_and_policy_key(capsys, pki, tmp_path, query_format) -> None:  # type: ignore[no-untyped-def]
+    with MockServer(MockConfig(set_cookie=True), pki) as srv:
+        args = base_args(srv, pki, tmp_path, "-vv", "--show-xml", "--query-format", query_format, "--mask")
+        blob = _console_blob(capsys, [*args, "--protocol-version", "16.1"])
+    for secret in ("User=testuser", "testuser", "1111111111", "2222222222", "Confidential subject", *CREDENTIALS):
         assert secret not in blob, secret
     assert "[REDACTED:user:" in blob or query_format == "base64"
+    assert "[REDACTED:policykey:" in blob
 
 
-def test_unmask_shows_the_user_name(capsys, mock_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
-    args = base_args(mock_server, pki, tmp_path, "--protocol-version", "16.1", "--unmask")
-    _, out, _ = run(capsys, ["folders", *args])
-    assert "User=testuser" in out
+def test_unmask_shows_content_but_not_credentials(capsys, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    with MockServer(MockConfig(set_cookie=True), pki) as srv:
+        args = base_args(srv, pki, tmp_path, "-vv", "--show-xml", "--protocol-version", "16.1", "--unmask")
+        blob = _console_blob(capsys, args)
+    assert "User=testuser" in blob and "Secret body text" in blob
+    for secret in CREDENTIALS:
+        assert secret not in blob, secret
 
 
-def test_error_messages_are_masked(capsys, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+def test_mask_and_unmask_are_exclusive(capsys, mock_server, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    with pytest.raises(SystemExit) as exc:
+        main(["folders", *base_args(mock_server, pki, tmp_path), "--mask", "--unmask"])
+    assert exc.value.code == 2
+    assert "not allowed with" in capsys.readouterr().err
+
+
+def test_error_messages_show_the_url_but_mask_with_option(capsys, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
     with MockServer(MockConfig(require_provisioning=False), pki) as srv:
         port = srv.port
     url = f"https://localhost:{port}/Microsoft-Server-ActiveSync"  # server stopped: connection refused
     args = [a if a != srv.url else url for a in base_args(srv, pki, tmp_path, "--protocol-version", "16.1")]
     rc, out, err = run(capsys, ["folders", *args])
     assert rc == 3
+    assert "Passw0rd!" not in err + out
+    rc, out, err = run(capsys, ["folders", "--mask", *args])
+    assert rc == 3
     assert "testuser" not in err and "testuser" not in out
 
 
-def test_inspect_masks_query_user_and_policy_key(capsys, tmp_path) -> None:  # type: ignore[no-untyped-def]
+def test_inspect_shows_query_user_and_policy_key(capsys, tmp_path) -> None:  # type: ignore[no-untyped-def]
     raw = (
         b"POST /Microsoft-Server-ActiveSync?Cmd=FolderSync&User=alice&DeviceId=D1&DeviceType=T HTTP/1.1\r\n"
-        b"Host: h\r\nX-MS-PolicyKey: 3942919513\r\nMS-ASProtocolVersion: 16.1\r\n\r\n"
+        b"Host: h\r\nAuthorization: Basic YWxpY2U6c2VjcmV0\r\nCookie: s=c00kieval\r\n"
+        b"X-MS-PolicyKey: 3942919513\r\nMS-ASProtocolVersion: 16.1\r\n\r\n"
     )
     f = tmp_path / "req.http"
     f.write_bytes(raw)
-    rc, out, _ = run(capsys, ["inspect", str(f)])
-    assert rc == 0 and "alice" not in out and "3942919513" not in out
-    rc, data = run_json(capsys, ["inspect", str(f)])
+    for mode in ([], ["--unmask"]):
+        rc, out, _ = run(capsys, ["inspect", str(f), *mode])
+        assert rc == 0 and "alice" in out and "3942919513" in out
+        rc, data = run_json(capsys, ["inspect", str(f), *mode])
+        blob = json.dumps(data)
+        assert "alice" in blob and "3942919513" in blob
+        assert "YWxpY2U6c2VjcmV0" not in out + blob and "c00kieval" not in out + blob
+    rc, out, _ = run(capsys, ["inspect", str(f), "--mask"])
+    assert rc == 0 and "alice" not in out and "3942919513" not in out and "YWxpY2U6c2VjcmV0" not in out
+    rc, data = run_json(capsys, ["inspect", str(f), "--mask"])
     assert "alice" not in json.dumps(data) and "3942919513" not in json.dumps(data)
-    rc, out, _ = run(capsys, ["inspect", str(f), "--unmask"])
-    assert "alice" in out and "3942919513" in out

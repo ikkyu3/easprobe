@@ -42,10 +42,13 @@ specifications. **It has not been tested against a real Exchange server.** See
   - deletion and remote-wipe acknowledgement refused.
 - A response counts as successful only if its root element matches the command, every Status the
   specification requires is present and successful, and the body was not truncated.
-- Output masked by default: only known protocol values are shown; credentials, cookies, the user
-  name, the PolicyKey, message content and unknown values are replaced. Optional evidence files are
-  written with owner-only permissions. [docs/limitations.md](docs/limitations.md#evidence-and-masking)
-  lists what stays readable.
+- Console and `--json` output show the values needed for protocol analysis (user name, URLs,
+  DeviceId, PolicyKey, SyncKey) and always mask passwords, `Authorization` data, cookies and
+  NTLM/Negotiate tokens. Message bodies are shown only with `--show-body` or `--unmask`. `--mask`
+  also masks the user name, PolicyKey and personal data.
+- Evidence files are masked at the default `redacted` level and written with owner-only
+  permissions. [docs/limitations.md](docs/limitations.md#evidence-and-masking) lists what stays
+  readable.
 
 ## Installation
 
@@ -122,6 +125,17 @@ walks through a full assessment.
 | `codepages`, `cert-info`, `state` | Code page tables, certificate details, stored state | no |
 
 `easprobe COMMAND --help` lists all options.
+
+Output options of the network commands (and `--mask`/`--unmask` of `inspect`):
+
+| Option | Effect |
+|---|---|
+| `--json` | Machine-readable JSON instead of text |
+| `-v` | HTTP headers, with `Authorization`, cookies and NTLM/Negotiate data masked |
+| `--show-xml` | Request and response XML; message bodies, MIME and passwords become a length placeholder |
+| `--show-wbxml` | Raw WBXML as a hex dump (not masked) |
+| `--mask` | Also masks the user name, PolicyKey, addresses, subjects and other personal data, as in evidence files |
+| `--unmask` | Also shows message bodies, MIME and passwords in XML; credentials and cookies stay masked |
 
 Exit codes:
 

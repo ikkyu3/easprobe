@@ -18,8 +18,16 @@ from .config import AUTH_METHODS, EVIDENCE_LEVELS, QUERY_FORMATS, SUPPORTED_PROT
 from .diagnose import diagnose_http, diagnose_options
 from .errors import EASProbeError, ErrorCategory, SafetyError, UsageError
 from .evidence import write_private
-from .masking import mask_text, mask_url, mask_xml, redact_url
-from .masking import token as mask_token
+from .masking import (
+    MaskMode,
+    console_headers,
+    console_text,
+    console_url,
+    console_value,
+    console_xml,
+    redact_url,
+    xml_label,
+)
 from .render import (
     Printer,
     diagnosis_dict,
@@ -68,11 +76,27 @@ DEVICE_NOTICE = (
 def _common_output(p: argparse.ArgumentParser) -> None:
     g = p.add_argument_group("output")
     g.add_argument("--json", action="store_true", help="print machine-readable JSON instead of text")
-    g.add_argument("-v", "--verbose", action="count", default=0, help="show HTTP headers (masked)")
-    g.add_argument("--show-xml", action="store_true", help="print request/response XML (masked)")
-    g.add_argument("--show-wbxml", action="store_true", help="print raw WBXML as a hex dump (NOT masked)")
+    g.add_argument("-v", "--verbose", action="count", default=0, help="show HTTP headers (credentials masked)")
     g.add_argument(
-        "--unmask", action="store_true", help="do not mask personal data in printed XML (console only; use with care)"
+        "--show-xml", action="store_true", help="print request/response XML (message content and passwords masked)"
+    )
+    g.add_argument("--show-wbxml", action="store_true", help="print raw WBXML as a hex dump (NOT masked)")
+    _mask_options(g)
+
+
+def _mask_options(g: argparse._ArgumentGroup | argparse.ArgumentParser) -> None:
+    m = g.add_mutually_exclusive_group()
+    m.add_argument(
+        "--mask",
+        action="store_true",
+        help="also mask the user name, PolicyKey, addresses, subjects and other personal data, "
+        "as in evidence files (console and --json)",
+    )
+    m.add_argument(
+        "--unmask",
+        action="store_true",
+        help="also show message bodies, MIME and passwords in printed XML (credentials, cookies "
+        "and NTLM data stay masked; use with care)",
     )
 
 
@@ -248,12 +272,12 @@ def build_parser() -> argparse.ArgumentParser:
         "inspect", "analyse saved traffic: raw HTTP message, Burp 'Save items' XML, or WBXML (offline)", network=False
     )
     sp.add_argument("input", help="file to analyse")
-    sp.add_argument("--unmask", action="store_true", help="do not mask personal data in printed XML")
+    _mask_options(sp)
     sp.add_argument("--json", action="store_true")
     sp.add_argument(
         "--extract",
         metavar="DIR",
-        help="write each WBXML body as .wbxml (raw) and .xml (masked unless --unmask) for editing",
+        help="write each WBXML body as .wbxml (raw) and .xml (message content masked unless --unmask) for editing",
     )
     sp = add("codepages", "list WBXML code pages and tokens (offline)", network=False)
     sp.add_argument("--namespace", help="show the tokens of one namespace (e.g. AirSync)")
@@ -307,8 +331,8 @@ def _resolve_collection(rt: Runtime, args: argparse.Namespace) -> tuple[str, str
 
 
 def _show(p: Printer, args: argparse.Namespace, res: CommandResult, key: str) -> None:
-    print_result(p, res, show_xml=args.show_xml, show_wbxml=args.show_wbxml, unmask=args.unmask)
-    p.data.setdefault("results", []).append(result_json(res, include_xml=args.show_xml, unmask=args.unmask))
+    print_result(p, res, show_xml=args.show_xml, show_wbxml=args.show_wbxml)
+    p.data.setdefault("results", []).append(result_json(res, include_xml=args.show_xml, mode=p.mode))
 
 
 def _read_input(path: str) -> bytes:
@@ -381,7 +405,7 @@ def cmd_connect(args: argparse.Namespace, p: Printer) -> int:
         p.kv("MS-Server-ActiveSync", ex.header("MS-Server-ActiveSync"))
         p.kv("Server header", ex.header("Server"))
         p.kv("Protocol versions", result.versions or None)
-        p.put("http", exchange_summary(ex, p.unmask))
+        p.put("http", exchange_summary(ex, p.mode))
         p.put("auth_schemes", schemes)
         p.put("protocol_versions", result.versions)
         return 0
@@ -408,17 +432,17 @@ def cmd_options(args: argparse.Namespace, p: Printer) -> int:
             p.line("  ! HTTP 200, but MS-ASProtocolVersions is missing: this is not an ActiveSync OPTIONS response.")
             diag = diagnose_options(ex, via_proxy=bool(rt.settings.proxy))
             print_diagnosis(p, diag)
-            p.put("diagnosis", diagnosis_dict(diag, p.unmask))
+            p.put("diagnosis", diagnosis_dict(diag, p.mode))
         elif ex.status_code != 200:
             diag = diagnose_http(ex, auth_method=rt.settings.auth, client_cert=rt.client_cert is not None)
             print_diagnosis(p, diag)
-            p.put("diagnosis", diagnosis_dict(diag, p.unmask))
+            p.put("diagnosis", diagnosis_dict(diag, p.mode))
         elif not result.commands:
             p.line("  ! MS-ASProtocolCommands is missing ([MS-ASHTTP] 2.2.4.1.2 lists it in OPTIONS responses).")
         p.put(
             "options",
             {
-                "http": exchange_summary(ex, p.unmask),
+                "http": exchange_summary(ex, p.mode),
                 "versions": result.versions,
                 "commands": result.commands,
                 "server_version": result.server_version,
@@ -483,7 +507,7 @@ def cmd_auth(args: argparse.Namespace, p: Printer) -> int:
                     authd.exchange, auth_method=rt.settings.auth, client_cert=rt.client_cert is not None
                 )
             print_diagnosis(p, diag)
-            verdict["diagnosis"] = diagnosis_dict(diag, p.unmask)
+            verdict["diagnosis"] = diagnosis_dict(diag, p.mode)
         if accepted and authd.selected_version and rt.settings.protocol_version == "auto":
             rt.state.protocol_version = authd.selected_version
 
@@ -747,8 +771,8 @@ def cmd_sync(args: argparse.Namespace, p: Printer) -> int:
                     [
                         it.action,
                         it.server_id,
-                        subj if args.unmask else _redact_short(subj),
-                        sender if args.unmask else _redact_short(sender),
+                        console_value(subj, p.mode) or "",
+                        console_value(sender, p.mode) or "",
                         it.fields.get("DateReceived", ""),
                         it.body_size if it.body_size is not None else "",
                     ]
@@ -759,7 +783,7 @@ def cmd_sync(args: argparse.Namespace, p: Printer) -> int:
                     "body_size": it.body_size,
                     "date_received": it.fields.get("DateReceived"),
                 }
-                if args.unmask:
+                if p.mode != "mask":
                     d["fields"] = it.fields
                 if args.show_body:
                     d["body"] = it.body_text
@@ -778,14 +802,6 @@ def cmd_sync(args: argparse.Namespace, p: Printer) -> int:
     finally:
         rt.save_state()
         rt.close()
-
-
-def _redact_short(text: str) -> str:
-    if not text:
-        return ""
-    from .masking import token
-
-    return token(text)
 
 
 def cmd_estimate(args: argparse.Namespace, p: Printer) -> int:
@@ -822,13 +838,13 @@ def cmd_settings(args: argparse.Namespace, p: Printer) -> int:
         p.heading("Settings UserInformation Get")
         _show(p, args, res, "settings")
         parsed = misc.parse_settings(res.response_root)
-        _print_sections(p, parsed, args.unmask)
+        _print_sections(p, parsed)
         rc = rc or _rc(res)
         if args.oof:
             res = rt.client.command("Settings", misc.build_settings_get_oof(), label="settings-oof")
             p.heading("Settings Oof Get")
             _show(p, args, res, "settings-oof")
-            _print_sections(p, misc.parse_settings(res.response_root), args.unmask)
+            _print_sections(p, misc.parse_settings(res.response_root))
             rc = rc or _rc(res)
         if args.set_device_info:
             info = _device_information(rt)
@@ -849,15 +865,13 @@ def cmd_settings(args: argparse.Namespace, p: Printer) -> int:
         rt.close()
 
 
-def _print_sections(p: Printer, parsed: misc.SettingsResult, unmask: bool) -> None:
-    from .masking import token
-
+def _print_sections(p: Printer, parsed: misc.SettingsResult) -> None:
     p.kv("Settings Status", parsed.status)
     for name, values in parsed.sections.items():
         p.line(f"  [{name}]")
         for k, v in values.items():
-            if not unmask and k in ("SMTPAddress", "PrimarySmtpAddress", "UserDisplayName", "AccountName"):
-                v = [token(x) for x in v] if isinstance(v, list) else token(str(v))
+            if k in ("SMTPAddress", "PrimarySmtpAddress", "UserDisplayName", "AccountName"):
+                v = [console_value(x, p.mode) for x in v] if isinstance(v, list) else console_value(str(v), p.mode)
             p.kv(k, v, indent=4)
 
 
@@ -945,7 +959,6 @@ def cmd_autodiscover(args: argparse.Namespace, p: Printer) -> int:
     from urllib.parse import urlsplit
 
     from .commands import autodiscover as ad
-    from .masking import token
     from .wbxml import parse_xml as parse
 
     if "@" not in args.email:
@@ -983,16 +996,16 @@ def cmd_autodiscover(args: argparse.Namespace, p: Printer) -> int:
                 p.line(f"  ! {problem}")
             diag = diagnose_http(ex, auth_method=rt.settings.auth, client_cert=rt.client_cert is not None)
             print_diagnosis(p, diag)
-            p.put("diagnosis", diagnosis_dict(diag, p.unmask))
+            p.put("diagnosis", diagnosis_dict(diag, p.mode))
             return 4 if ex.status_code in (401, 403) else 5
         assert resp_root is not None
         if args.show_xml:
-            p.line(to_xml(resp_root if args.unmask else mask_xml(resp_root)))
+            p.line(to_xml(console_xml(resp_root, p.mode)))
         res = ad.parse_response(resp_root)
         p.heading(f"Autodiscover result: {res.kind}")
 
         def shown(value: str | None) -> str | None:
-            return value if args.unmask or not value else token(value)
+            return console_value(value, p.mode)
 
         p.kv("Culture", res.culture)
         p.kv("User display name", shown(res.display_name))
@@ -1007,7 +1020,8 @@ def cmd_autodiscover(args: argparse.Namespace, p: Printer) -> int:
             p.kv(f"{srv.type or 'Server'} ServerData", srv.server_data, indent=4)
         if res.redirect:
             domain = res.redirect.rsplit("@", 1)[-1]
-            p.kv("Redirect", f"to the Autodiscover service for {domain} (not followed)")
+            target = domain if p.mode == "mask" else f"{res.redirect}, {domain}"
+            p.kv("Redirect", f"to the Autodiscover service for {target} (not followed)")
         if res.kind in ("error", "framework-error"):
             p.kv(
                 "Error Status",
@@ -1025,12 +1039,14 @@ def cmd_autodiscover(args: argparse.Namespace, p: Printer) -> int:
             "autodiscover",
             {
                 "kind": res.kind,
+                "display_name": shown(res.display_name),
+                "email": shown(res.email),
                 "servers": [s.__dict__ for s in res.servers],
                 "redirect_domain": res.redirect.rsplit("@", 1)[-1] if res.redirect else None,
                 "error_status": res.error_status,
                 "error_code": res.error_code,
                 "error_message": res.error_message,
-                "http": exchange_summary(ex, p.unmask),
+                "http": exchange_summary(ex, p.mode),
             },
         )
         return 0 if res.kind in ("settings", "redirect") else 6
@@ -1083,7 +1099,6 @@ def cmd_decode(args: argparse.Namespace, p: Printer) -> int:
 
 def cmd_inspect(args: argparse.Namespace, p: Printer) -> int:
     from .httpmsg import load_capture
-    from .masking import mask_headers
     from .query import parse_query
 
     data = _read_input(args.input)
@@ -1096,7 +1111,7 @@ def cmd_inspect(args: argparse.Namespace, p: Printer) -> int:
     if data[:1] == b"\x03" and data[2:3] == b"\x6a":
         doc: dict[str, Any] = {}
         p.heading(f"WBXML document {args.input}")
-        _inspect_body(p, data, None, args.unmask, doc, "response", None, extract, Path(args.input).stem)
+        _inspect_body(p, data, None, doc, "response", None, extract, Path(args.input).stem)
         p.put("document", doc)
         return 0
     items = load_capture(data, args.input)
@@ -1107,18 +1122,16 @@ def cmd_inspect(args: argparse.Namespace, p: Printer) -> int:
         command = None
         if item.request:
             r = item.request
-            target = r.target if args.unmask else mask_url(r.target)
+            target = console_url(r.target, p.mode)
             p.line(f"  Request: {r.method} {target}")
-            entry["request"] = {"method": r.method, "target": target, "headers": mask_headers(r.headers)}
+            entry["request"] = {"method": r.method, "target": target, "headers": console_headers(r.headers, p.mode)}
             if r.query:
                 try:
                     q = parse_query(r.query)
                     command = q.command
                     policy_key = q.policy_key if q.policy_key is not None else r.header("X-MS-PolicyKey")
-                    user = q.user
-                    if not args.unmask:
-                        user = mask_token(user, "user") if user else None
-                        policy_key = mask_token(str(policy_key), "policykey") if policy_key is not None else None
+                    user = console_value(q.user, p.mode, "user")
+                    policy_key = console_value(str(policy_key) if policy_key is not None else None, p.mode, "policykey")
                     p.kv("Query format", q.encoding, 4)
                     p.kv("Cmd", q.command, 4)
                     p.kv("User", user, 4)
@@ -1140,12 +1153,10 @@ def cmd_inspect(args: argparse.Namespace, p: Printer) -> int:
                     }
                 except EASProbeError as exc:
                     p.line(f"    ! query not parsed: {exc}")
-            for k, v in mask_headers(r.headers):
+            for k, v in console_headers(r.headers, p.mode):
                 if p.verbose:
                     p.line(f"    {k}: {v}")
-            _inspect_body(
-                p, r.body, r.header("Content-Type"), args.unmask, entry, "request", command, extract, f"{index:03d}"
-            )
+            _inspect_body(p, r.body, r.header("Content-Type"), entry, "request", command, extract, f"{index:03d}")
         if item.response:
             r = item.response
             meaning = HTTP_STATUS_MEANINGS.get(r.status_code or 0, "")
@@ -1160,11 +1171,9 @@ def cmd_inspect(args: argparse.Namespace, p: Printer) -> int:
                 "WWW-Authenticate",
             ):
                 if r.header(h):
-                    p.kv(h, dict(mask_headers([(h, r.header(h) or "")]))[h], 4)
-            entry["response"] = {"status": r.status_code, "headers": mask_headers(r.headers)}
-            _inspect_body(
-                p, r.body, r.header("Content-Type"), args.unmask, entry, "response", command, extract, f"{index:03d}"
-            )
+                    p.kv(h, dict(console_headers([(h, r.header(h) or "")], p.mode))[h], 4)
+            entry["response"] = {"status": r.status_code, "headers": console_headers(r.headers, p.mode)}
+            _inspect_body(p, r.body, r.header("Content-Type"), entry, "response", command, extract, f"{index:03d}")
         out.append(entry)
     p.put("items", out)
     return 0
@@ -1174,7 +1183,6 @@ def _inspect_body(
     p: Printer,
     body: bytes,
     ctype: str | None,
-    unmask: bool,
     entry: dict[str, Any],
     which: str,
     command: str | None,
@@ -1193,15 +1201,15 @@ def _inspect_body(
         p.line(f"    ! {which} WBXML decode error: {exc}")
         entry[f"{which}_error"] = str(exc)
         return
-    root = res.root if unmask else mask_xml(res.root)
-    p.line(f"    --- {which} XML ({'unmasked' if unmask else 'masked'}) ---")
+    root = console_xml(res.root, p.mode)
+    p.line(f"    --- {which} XML ({xml_label(p.mode)}) ---")
     p.line(to_xml(root, declaration=False).rstrip())
     entry[f"{which}_xml"] = to_xml(root)
     if extract is not None:
         stem = f"{base}-{command or 'item'}-{which}" if base else which
         _write_output(str(extract / f"{stem}.wbxml"), body)
         _write_output(str(extract / f"{stem}.xml"), to_xml(root))
-        p.line(f"    saved {stem}.wbxml and {stem}.xml ({'unmasked' if unmask else 'masked'}) to {extract}")
+        p.line(f"    saved {stem}.wbxml and {stem}.xml ({xml_label(p.mode)}) to {extract}")
         entry[f"{which}_files"] = [f"{stem}.wbxml", f"{stem}.xml"]
     if which == "response":
         findings = analyze(res.root)
@@ -1329,6 +1337,14 @@ COMMANDS: dict[str, Callable[[argparse.Namespace, Printer], int]] = {
 }
 
 
+def _mask_mode(args: argparse.Namespace) -> MaskMode:
+    if getattr(args, "mask", False):
+        return "mask"
+    if getattr(args, "unmask", False):
+        return "unmask"
+    return "analysis"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -1338,9 +1354,9 @@ def main(argv: list[str] | None = None) -> int:
     p = Printer(
         json_mode=getattr(args, "json", False),
         verbose=getattr(args, "verbose", 0),
-        unmask=getattr(args, "unmask", False),
+        mode=_mask_mode(args),
     )
-    for attr in ("show_xml", "show_wbxml", "unmask"):
+    for attr in ("show_xml", "show_wbxml"):
         if not hasattr(args, attr):
             setattr(args, attr, False)
     try:
@@ -1349,8 +1365,7 @@ def main(argv: list[str] | None = None) -> int:
         return rc
     except EASProbeError as exc:
         # Error texts can quote URLs (e.g. from urllib3) that contain the User= parameter.
-        shown = (lambda t: t) if p.unmask else mask_text
-        message, causes = shown(exc.message), [shown(c) for c in exc.causes]
+        message, causes = console_text(exc.message, p.mode), [console_text(c, p.mode) for c in exc.causes]
         p.put(
             "error",
             {"category": exc.category.value, "message": message, "possible_causes": causes, "hint": exc.hint},

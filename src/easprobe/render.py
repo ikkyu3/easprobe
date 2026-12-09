@@ -8,7 +8,7 @@ from typing import Any, TextIO
 
 from .client import CommandResult
 from .diagnose import Diagnosis
-from .masking import mask_headers, mask_text, mask_url, mask_xml
+from .masking import MaskMode, console_headers, console_text, console_url, console_xml, headers_label, xml_label
 from .status import HTTP_STATUS_MEANINGS
 from .transport import HttpExchange
 from .wbxml import hexdump, to_xml
@@ -16,12 +16,17 @@ from .wbxml import hexdump, to_xml
 
 class Printer:
     def __init__(
-        self, *, json_mode: bool = False, verbose: int = 0, stream: TextIO | None = None, unmask: bool = False
+        self,
+        *,
+        json_mode: bool = False,
+        verbose: int = 0,
+        stream: TextIO | None = None,
+        mode: MaskMode = "analysis",
     ) -> None:
         self.json_mode = json_mode
         self.verbose = verbose
-        #: With --unmask, URLs, messages and XML are shown as received.
-        self.unmask = unmask
+        #: Console masking mode (see easprobe.masking): "analysis" (default), "mask" or "unmask".
+        self.mode: MaskMode = mode
         self.stream = stream or sys.stdout
         self.data: dict[str, Any] = {}
 
@@ -62,27 +67,27 @@ class Printer:
             print(json.dumps(self.data, indent=2, ensure_ascii=False, default=str), file=self.stream)
 
 
-def exchange_summary(ex: HttpExchange, unmask: bool = False) -> dict[str, Any]:
+def exchange_summary(ex: HttpExchange, mode: MaskMode = "analysis") -> dict[str, Any]:
     return {
         "method": ex.method,
-        "url": ex.url if unmask else mask_url(ex.url),
+        "url": console_url(ex.url, mode),
         "http_status": ex.status_code,
         "reason": ex.reason,
         "http_version": ex.http_version,
         "elapsed_ms": ex.elapsed_ms,
         "tls": ex.tls.__dict__ if ex.tls else None,
-        "request_headers": mask_headers(ex.request_headers),
-        "response_headers": mask_headers(ex.response_headers),
+        "request_headers": console_headers(ex.request_headers, mode),
+        "response_headers": console_headers(ex.response_headers, mode),
         "request_body_bytes": len(ex.request_body or b""),
         "response_body_bytes": len(ex.response_body),
         "auth_round_trips": ex.auth_round_trips,
-        "redirect_location": ex.redirect_location if unmask else mask_url(ex.redirect_location),
+        "redirect_location": console_url(ex.redirect_location, mode),
         "redirect_cross_origin": ex.redirect_cross_origin,
     }
 
 
 def print_exchange(p: Printer, ex: HttpExchange, *, show_headers: bool) -> None:
-    p.kv("HTTP request", f"{ex.method} {ex.url if p.unmask else mask_url(ex.url)}")
+    p.kv("HTTP request", f"{ex.method} {console_url(ex.url, p.mode)}")
     meaning = HTTP_STATUS_MEANINGS.get(ex.status_code or 0, "")
     p.kv("HTTP status", f"{ex.status_code} {ex.reason or ''}".strip() + (f"  ({meaning})" if meaning else ""))
     p.kv("Response time", f"{ex.elapsed_ms} ms")
@@ -93,19 +98,19 @@ def print_exchange(p: Printer, ex: HttpExchange, *, show_headers: bool) -> None:
     if ex.redirect_location:
         p.kv(
             "Redirect (not followed)",
-            str(ex.redirect_location if p.unmask else mask_url(ex.redirect_location))
+            str(console_url(ex.redirect_location, p.mode))
             + ("  [DIFFERENT ORIGIN]" if ex.redirect_cross_origin else ""),
         )
     if show_headers:
-        p.line("  Request headers (masked):")
-        for k, v in mask_headers(ex.request_headers):
+        p.line(f"  Request headers ({headers_label(p.mode)}):")
+        for k, v in console_headers(ex.request_headers, p.mode):
             p.line(f"    {k}: {v}")
-        p.line("  Response headers (masked):")
-        for k, v in mask_headers(ex.response_headers):
+        p.line(f"  Response headers ({headers_label(p.mode)}):")
+        for k, v in console_headers(ex.response_headers, p.mode):
             p.line(f"    {k}: {v}")
 
 
-def print_result(p: Printer, res: CommandResult, *, show_xml: bool, show_wbxml: bool, unmask: bool = False) -> None:
+def print_result(p: Printer, res: CommandResult, *, show_xml: bool, show_wbxml: bool) -> None:
     print_exchange(p, res.exchange, show_headers=p.verbose > 0)
     p.kv("Protocol version", res.protocol_version)
     outcome = {
@@ -125,16 +130,16 @@ def print_result(p: Printer, res: CommandResult, *, show_xml: bool, show_wbxml: 
             mark = "ok " if s.ok else "ERR"
             p.line(f"    [{mark}] {s.path} = {s.raw}  {s.name + ' - ' if s.name else ''}{s.meaning}  ({s.source})")
     for m in res.messages:
-        p.line(f"  ! {m if unmask or p.unmask else mask_text(m)}")
+        p.line(f"  ! {console_text(m, p.mode)}")
     if res.diagnosis:
         print_diagnosis(p, res.diagnosis)
     if show_xml:
         if res.request_root is not None:
-            p.line("  --- request XML " + ("(unmasked)" if unmask else "(masked)") + " ---")
-            p.line(to_xml(res.request_root if unmask else mask_xml(res.request_root)))
+            p.line(f"  --- request XML ({xml_label(p.mode)}) ---")
+            p.line(to_xml(console_xml(res.request_root, p.mode)))
         if res.response_root is not None:
-            p.line("  --- response XML " + ("(unmasked)" if unmask else "(masked)") + " ---")
-            p.line(to_xml(res.response_root if unmask else mask_xml(res.response_root)))
+            p.line(f"  --- response XML ({xml_label(p.mode)}) ---")
+            p.line(to_xml(console_xml(res.response_root, p.mode)))
     if show_wbxml:
         if res.exchange.request_body:
             p.line("  --- request WBXML (raw, unmasked) ---")
@@ -144,19 +149,17 @@ def print_result(p: Printer, res: CommandResult, *, show_xml: bool, show_wbxml: 
             p.line(hexdump(res.exchange.response_body, limit=4096))
 
 
-def diagnosis_dict(d: Diagnosis, unmask: bool = False) -> dict[str, object]:
-    if unmask:
-        return d.as_dict()
+def diagnosis_dict(d: Diagnosis, mode: MaskMode = "analysis") -> dict[str, object]:
     return {
-        "summary": mask_text(d.summary),
-        "observed": [mask_text(x) for x in d.observed],
-        "possible_causes": [mask_text(x) for x in d.possible_causes],
+        "summary": console_text(d.summary, mode),
+        "observed": [console_text(x, mode) for x in d.observed],
+        "possible_causes": [console_text(x, mode) for x in d.possible_causes],
         "next_steps": d.next_steps,
     }
 
 
 def print_diagnosis(p: Printer, d: Diagnosis) -> None:
-    shown = diagnosis_dict(d, p.unmask)
+    shown = diagnosis_dict(d, p.mode)
     p.line(f"  Diagnosis: {shown['summary']}")
     for title, items in (
         ("Observed", shown["observed"]),
@@ -169,20 +172,20 @@ def print_diagnosis(p: Printer, d: Diagnosis) -> None:
                 p.line(f"      - {item}")
 
 
-def result_json(res: CommandResult, *, include_xml: bool, unmask: bool = False) -> dict[str, Any]:
+def result_json(res: CommandResult, *, include_xml: bool, mode: MaskMode = "analysis") -> dict[str, Any]:
     d: dict[str, Any] = {
         "command": res.command,
         "protocol_version": res.protocol_version,
         "outcome": res.outcome,
-        "http": exchange_summary(res.exchange, unmask),
+        "http": exchange_summary(res.exchange, mode),
         "eas_statuses": [s.as_dict() for s in res.statuses],
         "needs_provisioning": res.needs_provisioning,
-        "messages": res.messages if unmask else [mask_text(m) for m in res.messages],
-        "diagnosis": diagnosis_dict(res.diagnosis, unmask) if res.diagnosis else None,
+        "messages": [console_text(m, mode) for m in res.messages],
+        "diagnosis": diagnosis_dict(res.diagnosis, mode) if res.diagnosis else None,
     }
     if include_xml:
         if res.request_root is not None:
-            d["request_xml"] = to_xml(res.request_root if unmask else mask_xml(res.request_root))
+            d["request_xml"] = to_xml(console_xml(res.request_root, mode))
         if res.response_root is not None:
-            d["response_xml"] = to_xml(res.response_root if unmask else mask_xml(res.response_root))
+            d["response_xml"] = to_xml(console_xml(res.response_root, mode))
     return d

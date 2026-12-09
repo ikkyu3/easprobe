@@ -302,7 +302,7 @@ easprobe sync --folder Inbox --window-size 5 --config lab.toml
 **Expected result:**
 
 - a "Sync prime" with SyncKey 0 returns a new key;
-- GetChanges lists up to five items with masked subjects and senders;
+- GetChanges lists up to five items with subjects and senders (tokens with `--mask`);
 - `MoreAvailable` appears if there are more items (`--pages` follows them, up to 20).
 
 **If it fails:**

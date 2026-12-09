@@ -67,10 +67,28 @@
 
 ## Evidence and masking
 
-Console output (`--show-xml`, `-v`) and evidence at the `minimal` and `redacted` levels use the
-same masking. XML values are kept only for known protocol elements; every other value, including
-elements EASProbe does not know, is replaced by a per-run token (`[REDACTED:pii:1a2b3c4d]`), so the
-same value maps to the same token within one run.
+### Console and `--json` output
+
+The console and `--json` output have three modes:
+
+| Mode | Shown | Masked |
+|---|---|---|
+| default (analysis) | User name, endpoint URL and query, DeviceId, PolicyKey, SyncKey, subjects, addresses, Autodiscover settings, error messages | Passwords, `Authorization`/`Proxy-Authorization`, cookie values, NTLM/Negotiate blobs, credentials in proxy URLs; message bodies, MIME, attachments, certificates and password elements in XML (length only) |
+| `--mask` | The same values as evidence at the `redacted` level (table below) | Everything evidence masks, including the user name, PolicyKey and personal data (per-run tokens) |
+| `--unmask` | Everything in the default mode, plus message bodies, MIME and password elements in XML | `Authorization`, cookie values, NTLM/Negotiate blobs, credentials in proxy URLs |
+
+- `--mask` and `--unmask` cannot be combined.
+- Message bodies appear in the default mode only with the explicit `--show-body` option of `sync`
+  and `fetch`.
+- `--show-wbxml` prints raw bytes in every mode.
+- The same modes apply to `inspect`, including the `.xml` files of `inspect --extract`.
+
+### Evidence
+
+Evidence at the `minimal` and `redacted` levels (and console output with `--mask`) uses the
+following masking. XML values are kept only for known protocol elements; every other value,
+including elements EASProbe does not know, is replaced by a per-run token
+(`[REDACTED:pii:1a2b3c4d]`), so the same value maps to the same token within one run.
 
 | Kept readable | Replaced |
 |---|---|
@@ -89,14 +107,16 @@ Limits:
 - The DeviceId is kept so that the partnership can be found on the server.
 - Free text in diagnosis summaries is passed through the text filter (e-mail addresses, `User=`
   parameters, Authorization and Cookie lines). It is not otherwise rewritten.
-- The terminal and `--json` output use the same rules as evidence: the `User=` parameter, base64
-  query values, PolicyKey and personal data are masked. Error messages are masked the same way,
-  because they can quote request URLs. `--unmask` shows everything as received.
-- Intentionally shown: the DeviceId (in the device-partnership notice and URLs) and, in the
+- With `--mask`, error messages are masked the same way, because they can quote request URLs.
+- Intentionally shown in every mode: the DeviceId (in the device-partnership notice) and, in the
   `state list`/`state show` commands, the user name of each stored target, so that the local state
   files can be identified.
-- `--evidence-level full`, `--show-wbxml`, `--unmask`, `request --save-response` and the `.wbxml`
-  files of `inspect --extract` contain unmasked data.
+- `--evidence-level full`, `--show-wbxml`, `request --save-response` and the `.wbxml` files of
+  `inspect --extract` contain unmasked data, including credentials where they are part of the
+  captured or saved bytes. `--unmask` output contains message content.
+- The default console output contains the user name, PolicyKey and personal data such as subjects
+  and addresses. Use `--mask` when the output is shared or recorded (for example in a screen
+  recording or a ticket).
 - The local state file holds the PolicyKey in clear text (mode 0600), because later commands need
   it.
 
