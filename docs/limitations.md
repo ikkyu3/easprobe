@@ -7,10 +7,18 @@
   client, so the requests are also checked against the examples and schemas published in
   [MS-ASCMD]/[MS-ASPROV] (`tests/unit/test_spec_examples.py`). Use
   [live-exchange-validation.md](live-exchange-validation.md) to check against your lab.
-- **Burp Suite:** not verified. Only a plain CONNECT proxy, without decryption, was tested.
-- **Platforms:** tested on Ubuntu 24.04 and the Kali Linux rolling container image. The automated
-  tests also pass on macOS and Windows in GitHub Actions. Not used by hand on Kali on real hardware,
-  macOS or Windows.
+- **Burp Suite:** tested by hand against the mock server only (Burp Suite Community Edition v2026.8:
+  HTTPS interception, PKCS#12 client certificate configured in Burp, saved items analysed with
+  `inspect`); see [burp.md](burp.md#manual-verification).
+- **Not verified:**
+  - Exchange Server 2019 and Subscription Edition;
+  - IIS-specific client-certificate authentication;
+  - TLS renegotiation;
+  - NTLM with Extended Protection (EPA) enabled;
+  - NTLM and channel binding through Burp.
+- **Platforms:** Ubuntu 24.04 (automated tests), Kali Linux rolling container image (automated
+  tests), Kali Linux with Python 3.14.7 (manual test against the mock server), macOS and Windows
+  (automated tests in GitHub Actions only).
 
 ## Not implemented
 
@@ -81,9 +89,12 @@ Limits:
 - The DeviceId is kept so that the partnership can be found on the server.
 - Free text in diagnosis summaries is passed through the text filter (e-mail addresses, `User=`
   parameters, Authorization and Cookie lines). It is not otherwise rewritten.
-- Error messages printed to the terminal are not masked. They are not stored in evidence.
-- The terminal shows request URLs, including the user name, so that the operator can follow the
-  run.
+- The terminal and `--json` output use the same rules as evidence: the `User=` parameter, base64
+  query values, PolicyKey and personal data are masked. Error messages are masked the same way,
+  because they can quote request URLs. `--unmask` shows everything as received.
+- Intentionally shown: the DeviceId (in the device-partnership notice and URLs) and, in the
+  `state list`/`state show` commands, the user name of each stored target, so that the local state
+  files can be identified.
 - `--evidence-level full`, `--show-wbxml`, `--unmask`, `request --save-response` and the `.wbxml`
   files of `inspect --extract` contain unmasked data.
 - The local state file holds the PolicyKey in clear text (mode 0600), because later commands need

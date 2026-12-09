@@ -12,8 +12,9 @@ automatically:
 
 ## Kali Linux
 
-Tested in the `kalilinux/kali-rolling` container image (Python 3.14). It has not been tested on a
-Kali installation on real hardware.
+Tested with the automated tests in the `kalilinux/kali-rolling` container image (Python 3.14), and
+by hand on a Kali Linux assessment machine (Python 3.14.7, installed with pipx) against the mock
+server.
 
 ### pipx (recommended)
 

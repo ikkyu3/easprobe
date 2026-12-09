@@ -163,14 +163,15 @@ easprobe options --config lab.toml
   Version selected by tool:    16.1
 ```
 
-**Expected result:** HTTP 200 with `MS-ASProtocolVersions` that includes 16.1 on Exchange 2019, and
-the server build in `MS-Server-ActiveSync`.
+**Expected result:** HTTP 200 with `MS-ASProtocolVersions` that includes 16.1 on Exchange 2019.
+`MS-Server-ActiveSync` (the server build) is optional and may be absent.
 
 **If it fails:**
 
 - HTTP 401: see step 6;
-- HTTP 200 without the headers: the URL does not reach ActiveSync (wrong path or a reverse proxy
-  rule);
+- HTTP 200 without `MS-ASProtocolVersions` (exit code 5, "not an ActiveSync OPTIONS response"): the
+  URL does not reach ActiveSync (wrong path or a reverse-proxy rule), or a proxy such as Burp
+  answered itself because its own connection to the server failed (check the proxy's event log);
 - `No common protocol version`: the server offers none of 14.0–16.1.
 
 **Limits:** an OPTIONS 200 does not prove mailbox access.
@@ -188,7 +189,7 @@ easprobe auth --mailbox-check --config lab.toml
 
 ```text
 == 2. Authenticated OPTIONS (auth: basic)
-  Result:                      Authenticated OPTIONS returned HTTP 200: the credentials were accepted.
+  Result:                      Authenticated OPTIONS returned an ActiveSync response (HTTP 200): the credentials were accepted.
 == 3. Mailbox check (FolderSync SyncKey 0)
   Outcome:                     EAS COMMAND FAILED (HTTP OK)
     [ERR] /FolderSync/Status = 142  DeviceNotProvisioned
@@ -357,7 +358,7 @@ Burp's HTTP history.
   enforced;
 - client-certificate errors: configure the certificate in Burp.
 
-**Limits:** not verified with Burp yet. See [burp.md](burp.md).
+**Limits:** Burp has been tested against the mock server only; NTLM and channel binding through Burp have not been tested. See [burp.md](burp.md).
 **Server state change:** same as the command used.
 
 ## 12. XML/WBXML conversion

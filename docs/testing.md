@@ -19,13 +19,74 @@ What runs:
 | `tests/unit/test_protocol.py` | Base64 query against the [MS-ASHTTP] example and percent-encoding, plain query escaping, OPTIONS parsing, version choice, status tables, builders and parsers, policy assessment per setting definition. |
 | `tests/unit/test_diagnose.py` | HTTP 200 with HTML or empty bodies, IIS 403.7, challenge-less 401, gateway markers, EAS Status categories, sync-key errors, network error classification. |
 | `tests/unit/test_security.py` | Masking, proxy-URL redaction, safety rules, state file permissions and separation, secret sources, profile secret rejection, settings validation, certificate loading (PEM, DER+encrypted key, PKCS#12 incl. 3DES, wrong passwords, key mismatch), evidence levels, capture parsing, decompression-bomb limit. |
-| `tests/integration/test_cli_mock.py` | The CLI against a local TLS mock EAS server with throw-away PKI: TLS probe, Basic/NTLM, NTLM + client certificate, client certificate through a CONNECT proxy, provisioning variants (compliant, non-compliant, no policy, server accepting Status 3), full read flow, base64 queries, cookies, gateway responses, Autodiscover, capture extraction and re-encoding, SendMail confirmation, blocked destructive requests, limits, timeouts, redirects, no secrets in output. |
+| `tests/integration/test_cli_mock.py` | The CLI against a local TLS mock EAS server with throw-away PKI: TLS probe, Basic/NTLM, NTLM + client certificate, client certificate through a CONNECT proxy, provisioning variants (compliant, non-compliant, no policy, server accepting Status 3), full read flow, base64 queries, cookies, gateway responses, Autodiscover, capture extraction and re-encoding, OPTIONS answered with HTTP 200 but no ActiveSync headers, masking of console/JSON/error output and evidence, SendMail confirmation, blocked destructive requests, limits, timeouts, redirects, no secrets in output. |
 
 The mock server is not Exchange. It answers like the specification describes, as understood by this
 project. A test that passes against it shows that client and mock agree, not that Exchange behaves
 the same way. That is why the requests are also checked against Microsoft's published examples.
 
 CI never connects to any external Exchange server.
+
+## Manual test with the mock server and Burp Suite
+
+The mock server can be started by hand to try EASProbe, for example through Burp Suite. It is the
+same test server the automated tests use: it implements only what the tests need and is **not**
+Exchange. A successful run against it does not show that EASProbe works with Exchange.
+
+Use a development install, because the mock imports EASProbe:
+
+```bash
+python3 -m venv .venv && . .venv/bin/activate && pip install -e ".[dev]"
+```
+
+Start the server. It listens on 127.0.0.1 only and creates a new throw-away CA, server certificate
+and client certificate on every start:
+
+```bash
+python tests/mock_eas.py --port 8443 --pki-dir mock-pki
+```
+
+Add `--require-client-cert` to require a TLS client certificate. The script prints the URL, the test
+account (`testuser` / `Passw0rd!`) and the certificate files: `mock-pki/ca.pem`,
+`mock-pki/client.p12` (password `p12pass`) and `mock-pki/client-combined.pem`.
+
+In a second terminal, run the direct check first:
+
+```bash
+printf 'Passw0rd!\n' > mock-pw && chmod 600 mock-pw
+```
+
+```bash
+easprobe options --url https://localhost:8443/Microsoft-Server-ActiveSync -u testuser --password-file mock-pw --ca-bundle mock-pki/ca.pem
+```
+
+To go through Burp:
+
+1. In Burp, keep the proxy listener on `127.0.0.1:8080`.
+2. Export Burp's CA certificate and convert it to PEM (see [burp.md](burp.md#trusting-burps-ca)).
+3. The mock server's certificate comes from the throw-away test CA. Check Burp's event log for
+   upstream TLS errors.
+4. If the server was started with `--require-client-cert`, add `mock-pki/client.p12` under
+   *Settings → Network → TLS → Client TLS certificates* for host `localhost`. In the manual test
+   described in [burp.md](burp.md#manual-verification), this only worked after enabling *Disable
+   TLS session resume*.
+
+```bash
+easprobe options --url https://localhost:8443/Microsoft-Server-ActiveSync -u testuser --password-file mock-pw --proxy http://127.0.0.1:8080 --ca-bundle burp-ca.pem
+```
+
+```bash
+easprobe provision --url https://localhost:8443/Microsoft-Server-ActiveSync -u testuser --password-file mock-pw --proxy http://127.0.0.1:8080 --ca-bundle burp-ca.pem --show-xml
+```
+
+Then save the items from Burp's HTTP history and analyse them:
+
+```bash
+easprobe inspect saved-items.xml
+```
+
+The results of one such run are listed in [burp.md](burp.md#manual-verification). Delete
+`mock-pki`, `mock-pw` and the saved items afterwards.
 
 ## Opt-in live test (your own lab only)
 

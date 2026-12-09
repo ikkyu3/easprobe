@@ -1,9 +1,9 @@
 # Using EASProbe with Burp Suite
 
-> **Not verified with Burp Suite.** The proxy code path is tested against a plain HTTP CONNECT
-> proxy that tunnels without decrypting (`tests/proxy_server.py`). Decrypting through Burp, and
-> Burp's own client-certificate handling, have not been tested. The steps below follow Burp's
-> documented behaviour.
+> **Tested with Burp Suite against the mock server only.** Burp Suite Community Edition v2026.8 on
+> Kali Linux was used with the mock server from `tests/mock_eas.py` (EAS 16.1, TLS 1.3), not with
+> Exchange. See [Manual verification](#manual-verification) for what was checked. NTLM through Burp,
+> channel binding, IIS client-certificate behaviour and TLS renegotiation have not been tested.
 
 ## Two different set-ups
 
@@ -134,6 +134,34 @@ The decoder keeps what is needed for a lossless round trip:
 - OPAQUE data is marked with `wbxml:opaque`.
 
 Leave these attributes in place when editing.
+
+## Manual verification
+
+Tested by hand on Kali Linux (Python 3.14.7, installed with pipx) with Burp Suite Community Edition
+v2026.8 and the mock server (EAS 16.1, TLS 1.3, Basic authentication). Steps to reproduce are in
+[testing.md](testing.md#manual-test-with-the-mock-server-and-burp-suite).
+
+| Check | Result |
+|---|---|
+| HTTPS through Burp with Burp's CA (`--ca-bundle`), traffic decrypted in HTTP history | worked |
+| `inspect` of items saved from Burp (XML, base64) | worked |
+| PKCS#12 client certificate, direct connection | worked |
+| No client certificate on a server that requires one: TLS error reported | worked |
+| PKCS#12 client certificate configured in Burp, OPTIONS through Burp | worked (see note) |
+| Provision phase 1 through Burp with a required client certificate, WBXML decoded | worked |
+
+Note: right after the client certificate was added to Burp, requests through Burp failed. They
+worked after enabling *Disable TLS session resume* in Burp's TLS settings. It was not established
+whether session resumption was the actual cause. If you see the same failure, try that setting and
+check Burp's event log.
+
+When Burp cannot complete its own TLS connection to the server (the event log showed
+`certificate_required`), Burp itself can return a response to EASProbe. EASProbe reports an OPTIONS
+response without `MS-ASProtocolVersions` as "not an ActiveSync OPTIONS response" with exit code 5,
+not as success.
+
+Not tested with Burp: NTLM and channel binding, IIS-specific client-certificate settings, TLS
+renegotiation, and any real Exchange server.
 
 ## Protecting captured data
 

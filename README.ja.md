@@ -8,7 +8,7 @@ EASProbe は、Microsoft Exchange ActiveSync (EAS) の通信を調査・トラ�
 
 診断の許可を得たサーバーに対するセキュリティ診断やトラブルシューティングでの利用を想定しています。POST リクエストを送るコマンドは、テストアカウントに ActiveSync のデバイスパートナーシップを作成します。このパートナーシップは管理者から確認できます。
 
-バージョン 0.1.0 は未リリースです。ローカルのモックサーバーと Microsoft の仕様書に掲載された例で試験しています。**実際の Exchange Server および Burp Suite での動作確認はまだ行っていません。** 詳しくは[互換性と制限事項](#互換性と制限事項)を参照してください。
+バージョン 0.1.0 は未リリースです。ローカルのモックサーバー(自動テストと、Kali Linux 上での Burp Suite 経由を含む手動確認)と、Microsoft の仕様書に掲載された例で試験しています。**実際の Exchange Server での動作確認はまだ行っていません。** 詳しくは[互換性と制限事項](#互換性と制限事項)を参照してください。
 
 ## 機能
 
@@ -162,7 +162,7 @@ easprobe folders --url "$EAS_URL" -u testuser@lab.example --password-file ~/.eas
 - Burp が TLS を復号する場合、クライアント証明書は Burp 側に設定してください。また NTLM のチャネルバインディングはサーバーと一致しなくなるため、NTLM では `--no-ntlm-cbt` を使ってください。
 - `inspect` は Burp の「Save items」で書き出したファイルを解析します。`--extract` を付けると、各本文を編集・再エンコード用のファイルとして書き出します。
 
-Burp Suite での動作確認は未実施です。詳しくは [docs/burp.md](docs/burp.md) を参照してください。
+Burp Suite Community Edition での動作は、モックサーバーに対してのみ手動で確認しています。Burp 経由の NTLM は未確認です。詳しくは [docs/burp.md](docs/burp.md) を参照してください。
 
 ## 互換性と制限事項
 
@@ -171,9 +171,9 @@ Burp Suite での動作確認は未実施です。詳しくは [docs/burp.md](do
 | EAS 14.0、14.1、16.0、16.1 | あり | モックサーバーと仕様書の例のみ |
 | Exchange Server 2019 | 想定対象 | **未確認**([docs/live-exchange-validation.md](docs/live-exchange-validation.md)) |
 | Exchange Server Subscription Edition | 2019 と同様の動作を想定 | **未確認** |
-| Burp Suite | プロキシに対応 | **未確認**(復号しない CONNECT プロキシでのみ試験) |
+| Burp Suite | プロキシに対応 | モックサーバーに対して手動で確認(Community Edition v2026.8:HTTPS の復号、Burp に登録した PKCS#12 クライアント証明書、保存データの `inspect`)。Burp 経由の NTLM は**未確認** |
 | Ubuntu 24.04、Python 3.11〜3.13 | 対応 | 確認済み |
-| Kali Linux rolling、Python 3.14 | 対応 | 公式コンテナイメージで確認 |
+| Kali Linux rolling、Python 3.14 | 対応 | 公式コンテナイメージで自動テスト。pipx と Python 3.14.7 でモックサーバーに対して手動確認 |
 | macOS、Windows | 対応 | GitHub Actions で自動テスト(Python 3.13、合格を必須化)。手動での利用は未確認 |
 
 未実装の機能:

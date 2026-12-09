@@ -12,9 +12,10 @@ It is intended for authorised security assessments and troubleshooting of server
 to test. Commands that send POST requests create an ActiveSync device partnership for the test
 account; administrators can see it.
 
-Version 0.1.0 is unreleased. The implementation has been tested against a local mock server and
-against examples from the Microsoft specifications. **It has not been tested against a real
-Exchange server or with Burp Suite.** See [Compatibility and Limitations](#compatibility-and-limitations).
+Version 0.1.0 is unreleased. It has been tested against a local mock server (automatically, and by
+hand on Kali Linux, including through Burp Suite) and against examples from the Microsoft
+specifications. **It has not been tested against a real Exchange server.** See
+[Compatibility and Limitations](#compatibility-and-limitations).
 
 ## Features
 
@@ -190,7 +191,8 @@ easprobe folders --url "$EAS_URL" -u testuser@lab.example --password-file ~/.eas
 - `inspect` decodes Burp "Save items" exports; `--extract` writes each body for editing and
   re-encoding.
 
-Not yet tested with Burp Suite. See [docs/burp.md](docs/burp.md).
+Tested by hand with Burp Suite Community Edition against the mock server only; NTLM through Burp has
+not been tested. See [docs/burp.md](docs/burp.md).
 
 ## Compatibility and Limitations
 
@@ -199,9 +201,9 @@ Not yet tested with Burp Suite. See [docs/burp.md](docs/burp.md).
 | EAS 14.0, 14.1, 16.0, 16.1 | yes | mock server and specification examples only |
 | Exchange Server 2019 | design target | **not tested** ([docs/live-exchange-validation.md](docs/live-exchange-validation.md)) |
 | Exchange Server Subscription Edition | expected to match 2019 | **not tested** |
-| Burp Suite | proxy support | **not tested**; plain CONNECT proxy only |
+| Burp Suite | proxy support | manually against the mock server (Community Edition v2026.8): HTTPS interception, PKCS#12 client certificate in Burp, `inspect` of saved items. NTLM through Burp **not tested** |
 | Ubuntu 24.04, Python 3.11–3.13 | yes | yes |
-| Kali Linux rolling, Python 3.14 | yes | in the official container image |
+| Kali Linux rolling, Python 3.14 | yes | official container image (automated tests); manual test with pipx and Python 3.14.7 against the mock server |
 | macOS, Windows | yes | automated tests in GitHub Actions (Python 3.13, required to pass); not used by hand |
 
 Not implemented:
