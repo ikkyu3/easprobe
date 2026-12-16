@@ -288,7 +288,9 @@ class EASClient:
             # The server's supported versions changed; negotiate again next time.
             self.state.protocol_version = None
         result.diagnosis = diagnose_result(
-            result, auth_method=self.settings.auth, client_cert=bool(self.settings.client_cert)
+            result,
+            auth_method=self.settings.auth,
+            client_cert=bool(self.settings.client_cert or self.settings.cert_thumbprint),
         )
         if self.evidence:
             self.evidence.record(

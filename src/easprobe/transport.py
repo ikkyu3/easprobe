@@ -1,4 +1,7 @@
-"""HTTP(S) transport with safety guards.
+"""HTTP(S) transports with safety guards.
+
+:class:`Transport` holds the guards every transport shares; :class:`RequestsTransport` sends with
+``requests`` and an OpenSSL ``SSLContext``, :class:`easprobe.curl.CurlTransport` with a curl executable.
 
 Guards implemented here:
 
@@ -111,23 +114,14 @@ class TransportOptions:
 
 
 class Transport:
-    def __init__(self, options: TransportOptions, ssl_context: Any, auth: Any = None) -> None:
+    """Request budget, pacing, origin check and retries; subclasses send one request in :meth:`_send_once`."""
+
+    name = "base"
+
+    def __init__(self, options: TransportOptions, *, authenticates: bool) -> None:
         self.options = options
-        self.auth = auth
+        self.authenticates = authenticates
         self.base_origin = origin_of(options.base_url)
-        self.session = requests.Session()
-        self.session.trust_env = False  # never pick up proxies/.netrc from the environment silently
-        self.session.headers.clear()
-        self.session.headers["User-Agent"] = options.user_agent
-        self.session.headers["Accept-Encoding"] = "gzip, deflate"
-        if options.proxy:
-            self.session.proxies = {"http": options.proxy, "https": options.proxy}
-        self.session.verify = options.ca_bundle or True if options.verify else False
-        if not options.verify:
-            warnings.simplefilter("ignore", urllib3.exceptions.InsecureRequestWarning)
-        adapter = _ContextAdapter(ssl_context, max_retries=0, pool_connections=1, pool_maxsize=1)
-        self.session.mount("https://", adapter)
-        self.session.mount("http://", adapter)
         self.request_count = 0  # calls to request(), retries included
         self.http_requests = 0  # HTTP requests actually sent, authentication round trips included
         self.exchanges: list[HttpExchange] = []
@@ -150,7 +144,7 @@ class Transport:
             )
 
     def _consume_budget(self, authenticate: bool) -> int:
-        cost = self.options.auth_requests if authenticate and self.auth is not None else 1
+        cost = self.options.auth_requests if authenticate and self.authenticates else 1
         self.reserve(cost)
         self.request_count += 1
         return cost
@@ -189,6 +183,46 @@ class Transport:
                 time.sleep(min(delay, RETRY_AFTER_CAP_SECONDS))
                 continue
             return exchange
+
+    def _send_once(
+        self, method: str, url: str, headers: dict[str, str], body: bytes | None, authenticate: bool
+    ) -> HttpExchange:
+        raise NotImplementedError
+
+    def redirect_info(self, ex: HttpExchange, location: str | None) -> None:
+        """Record a redirect target on *ex*; redirects are never followed."""
+        if ex.status_code is None or not (300 <= ex.status_code < 400 or ex.status_code == 451) or not location:
+            return
+        absolute = urljoin(ex.url, location)
+        ex.redirect_location = absolute
+        ex.redirect_cross_origin = origin_of(absolute) != self.base_origin
+        ex.note = "Redirect not followed (EASProbe never follows redirects automatically)"
+
+    def close(self) -> None:
+        pass
+
+
+class RequestsTransport(Transport):
+    """``requests`` with an OpenSSL ``SSLContext``; client certificates come from files (PEM, PKCS#12)."""
+
+    name = "requests"
+
+    def __init__(self, options: TransportOptions, ssl_context: Any, auth: Any = None) -> None:
+        super().__init__(options, authenticates=auth is not None)
+        self.auth = auth
+        self.session = requests.Session()
+        self.session.trust_env = False  # never pick up proxies/.netrc from the environment silently
+        self.session.headers.clear()
+        self.session.headers["User-Agent"] = options.user_agent
+        self.session.headers["Accept-Encoding"] = "gzip, deflate"
+        if options.proxy:
+            self.session.proxies = {"http": options.proxy, "https": options.proxy}
+        self.session.verify = options.ca_bundle or True if options.verify else False
+        if not options.verify:
+            warnings.simplefilter("ignore", urllib3.exceptions.InsecureRequestWarning)
+        adapter = _ContextAdapter(ssl_context, max_retries=0, pool_connections=1, pool_maxsize=1)
+        self.session.mount("https://", adapter)
+        self.session.mount("http://", adapter)
 
     def _send_once(
         self, method: str, url: str, headers: dict[str, str], body: bytes | None, authenticate: bool
@@ -262,13 +296,7 @@ class Transport:
             auth_round_trips=[h.status_code for h in resp.history],
             truncated=truncated,
         )
-        if 300 <= resp.status_code < 400 or resp.status_code == 451:
-            loc = resp.headers.get("Location") or resp.headers.get("X-MS-Location")
-            if loc:
-                absolute = urljoin(url, loc)
-                ex.redirect_location = absolute
-                ex.redirect_cross_origin = origin_of(absolute) != self.base_origin
-                ex.note = "Redirect not followed (EASProbe never follows redirects automatically)"
+        self.redirect_info(ex, resp.headers.get("Location") or resp.headers.get("X-MS-Location"))
         return ex
 
     def close(self) -> None:

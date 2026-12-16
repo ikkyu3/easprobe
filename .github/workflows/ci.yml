@@ -29,6 +29,9 @@ jobs:
       - run: ruff check src tests
       - run: ruff format --check src tests
       - run: mypy
+      # The Windows certificate store code only exists on win32; check it from here as well.
+      - run: mypy --platform win32
+      - run: mypy --platform darwin
 
   test:
     name: Tests (${{ matrix.os }}, Python ${{ matrix.python }})
@@ -42,7 +45,13 @@ jobs:
           - os: macos-latest
             python: "3.13"
           - os: windows-latest
+            python: "3.11"
+          - os: windows-latest
             python: "3.13"
+    env:
+      # Lets tests/integration/test_windows_store.py import throw-away certificates with
+      # non-exportable keys into CurrentUser\MY of the runner account (Windows only).
+      EASPROBE_TEST_CERT_STORE: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,7 +63,7 @@ jobs:
       - run: pip install -e ".[dev]"
       # Live tests against real Exchange servers are excluded (-m "not live" in pyproject.toml)
       # and are never run in CI.
-      - run: pytest --cov=easprobe --cov-report=term-missing
+      - run: pytest --cov=easprobe --cov-report=term-missing -ra
 
   audit:
     name: Dependency vulnerability scan
@@ -112,3 +121,48 @@ jobs:
           name: dist
           path: dist/
           retention-days: 7
+
+  install-windows:
+    name: Install check (Windows, pip and pipx, PowerShell)
+    runs-on: windows-latest
+    needs: [build]
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: dist
+          path: dist
+      - name: pip install into a virtual environment
+        run: |
+          python -m venv "$env:RUNNER_TEMP\venv"
+          & "$env:RUNNER_TEMP\venv\Scripts\python.exe" -m pip install (Get-ChildItem dist\*.whl).FullName
+          & "$env:RUNNER_TEMP\venv\Scripts\easprobe.exe" --version
+      - name: pipx install and offline commands
+        env:
+          PIPX_HOME: ${{ runner.temp }}\pipx
+          PIPX_BIN_DIR: ${{ runner.temp }}\pipx\bin
+        run: |
+          python -m pip install pipx==1.19.3
+          python -m pipx install (Get-ChildItem dist\*.whl).FullName
+          $easprobe = "$env:PIPX_BIN_DIR\easprobe.exe"
+          & $easprobe --version
+          & $easprobe doctor
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $easprobe encode examples\foldersync.xml -o "$env:RUNNER_TEMP\fs.wbxml"
+          & $easprobe decode "$env:RUNNER_TEMP\fs.wbxml" -o "$env:RUNNER_TEMP\fs.xml"
+          & $easprobe decode "$env:RUNNER_TEMP\fs.wbxml" --annotate --status
+          & $easprobe inspect "$env:RUNNER_TEMP\fs.wbxml" --json | Out-Null
+          & $easprobe codepages --namespace AirSync | Out-Null
+          & $easprobe cert-list
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # Round trip through files must be byte-identical (no CRLF translation).
+          & $easprobe encode "$env:RUNNER_TEMP\fs.xml" -o "$env:RUNNER_TEMP\fs2.wbxml"
+          if ((Get-FileHash "$env:RUNNER_TEMP\fs.wbxml").Hash -ne (Get-FileHash "$env:RUNNER_TEMP\fs2.wbxml").Hash) { exit 1 }

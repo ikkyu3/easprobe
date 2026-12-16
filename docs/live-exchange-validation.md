@@ -42,7 +42,7 @@ pipx install easprobe && easprobe --version
 ```
 
 **Input:** Python 3.11+ (or run `pipx install .` in a checkout of the repository).
-**Expected result:** `easprobe 0.1.0`.
+**Expected result:** `easprobe 0.2.0`.
 **If it fails:** see [installation.md](installation.md). On Kali, install pipx with apt first.
 **Limits:** none.
 **Server state change:** none.

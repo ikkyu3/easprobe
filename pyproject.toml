@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "easprobe"
-version = "0.1.0"
+version = "0.2.0"
 description = "Exchange ActiveSync (EAS) protocol inspection, WBXML codec and connectivity assessment tool for authorized testing"
 readme = "README.md"
 license = "MIT"

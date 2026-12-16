@@ -29,6 +29,7 @@ from .credentials import Secret
 from .errors import CertificateError
 
 PKCS12_SUFFIXES = {".p12", ".pfx"}
+_O_BINARY = getattr(os, "O_BINARY", 0)  # Windows opens descriptors in text mode otherwise
 
 PrivateKey = Any  # cryptography private key types
 
@@ -92,6 +93,17 @@ def describe_certificate(cert: x509.Certificate) -> CertificateInfo:
     )
 
 
+def certificate_warnings(info: CertificateInfo) -> list[str]:
+    out = []
+    if info.expired:
+        out.append(f"client certificate expired on {info.not_after}")
+    if info.not_yet_valid:
+        out.append(f"client certificate is not valid before {info.not_before}")
+    if info.client_auth_eku is False:
+        out.append("client certificate has an Extended Key Usage without clientAuth")
+    return out
+
+
 @dataclass
 class ClientCertificate:
     certificate: x509.Certificate
@@ -104,15 +116,7 @@ class ClientCertificate:
         return describe_certificate(self.certificate)
 
     def warnings(self) -> list[str]:
-        info = self.info
-        out = []
-        if info.expired:
-            out.append(f"client certificate expired on {info.not_after}")
-        if info.not_yet_valid:
-            out.append(f"client certificate is not valid before {info.not_before}")
-        if info.client_auth_eku is False:
-            out.append("client certificate has an Extended Key Usage without clientAuth")
-        return out
+        return certificate_warnings(self.info)
 
     def load_into(self, ctx: ssl.SSLContext) -> None:
         """Load certificate chain and key into *ctx* without writing the key in clear."""
@@ -127,10 +131,10 @@ class ClientCertificate:
             os.chmod(tmp, 0o700)
             cert_path = Path(tmp) / "cert.pem"
             key_path = Path(tmp) / "key.pem"
-            fd = os.open(cert_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            fd = os.open(cert_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_BINARY, 0o600)
             with os.fdopen(fd, "wb") as fh:
                 fh.write(cert_pem)
-            fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_BINARY, 0o600)
             with os.fdopen(fd, "wb") as fh:
                 fh.write(key_pem)
             try:

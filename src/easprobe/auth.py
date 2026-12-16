@@ -10,7 +10,9 @@ Implemented:
   [MS-ASHTTP] 2.2.1.1.2.2 the client MUST NOT send an Authorization header then).
 
 TLS client certificates are configured on the TLS layer (see
-:mod:`easprobe.certificates`) and can be combined with any method.
+:mod:`easprobe.certificates` and :mod:`easprobe.winstore`) and can be combined with any method.
+With the curl transport (:mod:`easprobe.curl`) Basic and Bearer headers are built here as well,
+and NTLM is carried out by curl.
 """
 
 from __future__ import annotations
@@ -55,26 +57,36 @@ class AuthConfig:
     def __repr__(self) -> str:
         return f"AuthConfig(method={self.method!r}, username={self.username!r}, domain={self.domain!r})"
 
+    def check(self) -> None:
+        """Raise ConfigError if the method lacks the credentials it needs."""
+        if self.method == "none":
+            return
+        if self.method == "bearer":
+            if not self.token:
+                raise ConfigError("Bearer authentication selected but no token supplied")
+            return
+        if self.method not in ("basic", "ntlm"):
+            raise ConfigError(f"Unsupported authentication method {self.method!r}")
+        if not self.principal():
+            raise ConfigError(f"{self.method} authentication requires --username")
+        if self.password is None:
+            raise ConfigError(f"{self.method} authentication requires a password")
+
 
 def build_auth(cfg: AuthConfig) -> AuthBase | None:
+    cfg.check()
     if cfg.method == "none":
         return None
     if cfg.method == "bearer":
-        if not cfg.token:
-            raise ConfigError("Bearer authentication selected but no token supplied")
+        assert cfg.token is not None
         return BearerAuth(cfg.token)
     principal = cfg.principal()
-    if not principal:
-        raise ConfigError(f"{cfg.method} authentication requires --username")
-    if cfg.password is None:
-        raise ConfigError(f"{cfg.method} authentication requires a password")
+    assert principal is not None and cfg.password is not None
     if cfg.method == "basic":
         return HTTPBasicAuth(principal, cfg.password.reveal())
-    if cfg.method == "ntlm":
-        from requests_ntlm import HttpNtlmAuth
+    from requests_ntlm import HttpNtlmAuth
 
-        return HttpNtlmAuth(principal, cfg.password.reveal(), send_cbt=cfg.ntlm_channel_binding)
-    raise ConfigError(f"Unsupported authentication method {cfg.method!r}")
+    return HttpNtlmAuth(principal, cfg.password.reveal(), send_cbt=cfg.ntlm_channel_binding)
 
 
 def parse_www_authenticate(values: list[str]) -> list[str]:

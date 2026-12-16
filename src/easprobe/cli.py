@@ -9,12 +9,19 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import __version__
+from . import __version__, winstore
 from .client import CommandResult
 from .commands import folders as folders_cmd
 from .commands import misc, provision, sendmail
 from .commands import sync as sync_cmd
-from .config import AUTH_METHODS, EVIDENCE_LEVELS, QUERY_FORMATS, SUPPORTED_PROTOCOL_VERSIONS, TLS_VERSIONS
+from .config import (
+    AUTH_METHODS,
+    EVIDENCE_LEVELS,
+    QUERY_FORMATS,
+    SUPPORTED_PROTOCOL_VERSIONS,
+    TLS_VERSIONS,
+    TRANSPORTS,
+)
 from .diagnose import diagnose_http, diagnose_options
 from .errors import EASProbeError, ErrorCategory, SafetyError, UsageError
 from .evidence import write_private
@@ -25,6 +32,7 @@ from .masking import (
     console_url,
     console_value,
     console_xml,
+    mask_identity,
     redact_url,
     xml_label,
 )
@@ -41,6 +49,7 @@ from .runtime import Runtime, build_runtime, load_cert, settings_from_args
 from .safety import CONFIRM, classify
 from .session import StateStore
 from .status import HTTP_STATUS_MEANINGS, analyze
+from .textfiles import read_text
 from .tlsprobe import probe
 from .tlsutil import make_ssl_context
 from .wbxml import annotated, decode, encode, hexdump, parse_xml, to_xml, unsupported_tags
@@ -127,12 +136,28 @@ def _network_options(p: argparse.ArgumentParser) -> None:
     c.add_argument(
         "--client-key", metavar="FILE", help="private key file when --client-cert holds only the certificate"
     )
-    c.add_argument("--ca-bundle", metavar="FILE", help="additional trusted CA certificate(s), e.g. Burp's CA (PEM)")
+    c.add_argument(
+        "--cert-thumbprint",
+        metavar="SHA1",
+        help="client certificate in the Windows store CurrentUser\\MY, by thumbprint (Windows; sent by curl "
+        "with Schannel, so non-exportable keys work)",
+    )
+    c.add_argument(
+        "--ca-bundle",
+        metavar="FILE",
+        help="trusted CA certificate(s) in PEM, e.g. Burp's CA (requests: added to the system store; curl: replaces it)",
+    )
     c.add_argument("--insecure", action="store_true", help="disable TLS certificate verification (diagnosis only)")
     c.add_argument(
         "--allow-http", action="store_true", help="allow a plain http:// endpoint (unencrypted; isolated labs only)"
     )
-    c.add_argument("--tls-min-version", choices=TLS_VERSIONS, help="minimum TLS version (default: OpenSSL default)")
+    c.add_argument("--tls-min-version", choices=TLS_VERSIONS, help="minimum TLS version (default: the TLS library's)")
+    c.add_argument(
+        "--revocation-best-effort",
+        action="store_true",
+        help="curl with Schannel: accept a server certificate whose revocation status cannot be checked "
+        "(revoked certificates are still refused)",
+    )
     d = p.add_argument_group("device identity (use a test identity you manage)")
     d.add_argument("--device-id", help="DeviceId (1-32 alphanumerics); default: random EASP... id stored in state")
     d.add_argument("--device-type", help="DeviceType (default: EASProbe)")
@@ -144,6 +169,18 @@ def _network_options(p: argparse.ArgumentParser) -> None:
     )
     d.add_argument("--query-format", choices=QUERY_FORMATS, help="request URI query format (default: plain)")
     n = p.add_argument_group("network / safety limits")
+    n.add_argument(
+        "--transport",
+        choices=TRANSPORTS,
+        help="how requests are sent: requests (Python/OpenSSL) or curl; default auto = curl with "
+        "--cert-thumbprint, otherwise requests",
+    )
+    n.add_argument(
+        "--curl",
+        dest="curl_path",
+        metavar="PATH",
+        help="curl executable for the curl transport (default: System32\\curl.exe on Windows, curl in PATH elsewhere)",
+    )
     n.add_argument("--proxy", metavar="URL", help="HTTP(S) proxy, e.g. http://127.0.0.1:8080 (Burp)")
     n.add_argument("--timeout", dest="connect_timeout", type=float, metavar="SEC", help="connect timeout (default 10)")
     n.add_argument("--read-timeout", type=float, metavar="SEC", help="read timeout (default 30)")
@@ -281,11 +318,34 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sp = add("codepages", "list WBXML code pages and tokens (offline)", network=False)
     sp.add_argument("--namespace", help="show the tokens of one namespace (e.g. AirSync)")
-    sp = add("cert-info", "show details of a client certificate file (offline)", network=False)
-    sp.add_argument("--client-cert", required=True)
-    sp.add_argument("--client-key")
-    sp.add_argument("--cert-password-file")
+    sp = add(
+        "cert-info",
+        "show details of a client certificate file or a certificate in the Windows store (offline)",
+        network=False,
+    )
+    which = sp.add_mutually_exclusive_group(required=True)
+    which.add_argument("--client-cert", metavar="FILE")
+    which.add_argument("--cert-thumbprint", metavar="SHA1", help="certificate in CurrentUser\\MY (Windows)")
+    sp.add_argument("--client-key", metavar="FILE")
+    sp.add_argument("--cert-password-file", metavar="FILE")
     sp.add_argument("--no-prompt", action="store_true")
+    sp.add_argument("--json", action="store_true")
+    _mask_options(sp)
+    sp = add(
+        "cert-list",
+        "list the certificates in the Windows store CurrentUser\\MY with thumbprint, validity and private key "
+        "(Windows, offline)",
+        network=False,
+    )
+    sp.add_argument("--json", action="store_true")
+    _mask_options(sp)
+    sp = add(
+        "doctor",
+        "check the local setup: Python, dependencies, curl and Schannel, Windows certificate store (offline)",
+        network=False,
+    )
+    sp.add_argument("--curl", dest="curl_path", metavar="PATH", help="curl executable to check")
+    sp.add_argument("--json", action="store_true")
     sp = add("state", "show or reset stored protocol state", network=False)
     sp.add_argument("action", choices=["list", "show", "reset"])
     sp.add_argument("--state-dir")
@@ -356,6 +416,8 @@ def cmd_connect(args: argparse.Namespace, p: Printer) -> int:
         assert s.url is not None
         p.heading(f"Target {s.url}")
         p.kv("Proxy", redact_url(s.proxy) or "none (direct)")
+        p.kv("Transport", rt.transport.name + (f" ({rt.curl.path}, {rt.curl.ssl_backend})" if rt.curl else ""))
+        p.put("transport", {"name": rt.transport.name, "curl": rt.curl.as_dict() if rt.curl else None})
         if s.url.startswith("https://"):
             rt.transport.reserve(1)
             tls = probe(
@@ -387,6 +449,11 @@ def cmd_connect(args: argparse.Namespace, p: Printer) -> int:
             )
             p.kv("Renegotiation requested", tls.renegotiation_requested or None)
             p.kv("Probe HTTP status line", tls.http_status_line)
+            if rt.store_cert is not None:
+                tls.notes.append(
+                    "This TLS probe runs in Python without the client certificate; the certificate from the "
+                    "Windows store is sent by curl with the HTTP request below"
+                )
             for n in tls.notes:
                 p.line(f"  ! {n}")
             if s.proxy:
@@ -434,7 +501,7 @@ def cmd_options(args: argparse.Namespace, p: Printer) -> int:
             print_diagnosis(p, diag)
             p.put("diagnosis", diagnosis_dict(diag, p.mode))
         elif ex.status_code != 200:
-            diag = diagnose_http(ex, auth_method=rt.settings.auth, client_cert=rt.client_cert is not None)
+            diag = diagnose_http(ex, auth_method=rt.settings.auth, client_cert=rt.has_client_cert)
             print_diagnosis(p, diag)
             p.put("diagnosis", diagnosis_dict(diag, p.mode))
         elif not result.commands:
@@ -483,7 +550,7 @@ def cmd_auth(args: argparse.Namespace, p: Printer) -> int:
         authd = rt.client.options(authenticate=True, label="auth-authenticated-options")
         p.heading(
             f"2. Authenticated OPTIONS (auth: {rt.settings.auth}"
-            + (", client certificate" if rt.client_cert else "")
+            + (", client certificate" if rt.has_client_cert else "")
             + ")"
         )
         print_exchange(p, authd.exchange, show_headers=args.verbose > 0)
@@ -503,9 +570,7 @@ def cmd_auth(args: argparse.Namespace, p: Printer) -> int:
             if code == 200:
                 diag = diagnose_options(authd.exchange, via_proxy=bool(rt.settings.proxy))
             else:
-                diag = diagnose_http(
-                    authd.exchange, auth_method=rt.settings.auth, client_cert=rt.client_cert is not None
-                )
+                diag = diagnose_http(authd.exchange, auth_method=rt.settings.auth, client_cert=rt.has_client_cert)
             print_diagnosis(p, diag)
             verdict["diagnosis"] = diagnosis_dict(diag, p.mode)
         if accepted and authd.selected_version and rt.settings.protocol_version == "auto":
@@ -898,7 +963,10 @@ def cmd_fetch(args: argparse.Namespace, p: Printer) -> int:
 
 
 def cmd_send_mail(args: argparse.Namespace, p: Printer) -> int:
-    body = Path(args.body_file).read_text(encoding="utf-8") if args.body_file else args.body
+    try:
+        body = read_text(args.body_file) if args.body_file else args.body
+    except (OSError, UnicodeDecodeError) as exc:
+        raise UsageError(f"Cannot read {args.body_file} as UTF-8 or UTF-16 text: {exc}") from exc
     mime = sendmail.build_mime(to=args.to, subject=args.subject, body=body)
     rt = build_runtime(args)
     try:
@@ -994,7 +1062,7 @@ def cmd_autodiscover(args: argparse.Namespace, p: Printer) -> int:
         if ex.status_code != 200 or problem:
             if problem:
                 p.line(f"  ! {problem}")
-            diag = diagnose_http(ex, auth_method=rt.settings.auth, client_cert=rt.client_cert is not None)
+            diag = diagnose_http(ex, auth_method=rt.settings.auth, client_cert=rt.has_client_cert)
             print_diagnosis(p, diag)
             p.put("diagnosis", diagnosis_dict(diag, p.mode))
             return 4 if ex.status_code in (401, 403) else 5
@@ -1261,16 +1329,39 @@ def cmd_codepages(args: argparse.Namespace, p: Printer) -> int:
     return 0
 
 
+def _cert_dict(info: dict[str, Any], mode: MaskMode) -> dict[str, Any]:
+    return mask_identity(info) if mode == "mask" else info
+
+
+def _yes_no(value: bool | None) -> str:
+    return "unknown" if value is None else ("yes" if value else "no")
+
+
 def cmd_cert_info(args: argparse.Namespace, p: Printer) -> int:
     from .config import Settings
     from .credentials import SecretSources
 
+    if args.cert_thumbprint:
+        if args.client_key or args.cert_password_file:
+            raise UsageError("--client-key and --cert-password-file apply to certificate files only")
+        sc = winstore.find_certificate(args.cert_thumbprint)
+        info = _cert_dict(sc.as_dict(), p.mode)
+        p.heading(f"Client certificate ({sc.location})")
+        for k, v in info.items():
+            p.kv(k, v)
+        for w in sc.warnings():
+            p.line(f"  ! {w}")
+        if sc.has_private_key and sc.key_exportable is None:
+            p.line("  ! The key could not be opened without a prompt (smart card, TPM with PIN or protected key).")
+        p.put("certificate", info)
+        return 0
+
     s = Settings(client_cert=args.client_cert, client_key=args.client_key)
     cert = load_cert(s, SecretSources(cert_password_file=args.cert_password_file, interactive=not args.no_prompt))
     assert cert is not None
-    info = cert.info
+    info = _cert_dict(cert.info.as_dict(), p.mode)
     p.heading(f"Client certificate ({cert.source})")
-    for k, v in info.as_dict().items():
+    for k, v in info.items():
         p.kv(k, v)
     p.kv("chain certificates", len(cert.chain))
     for w in cert.warnings():
@@ -1278,8 +1369,55 @@ def cmd_cert_info(args: argparse.Namespace, p: Printer) -> int:
     # Make sure OpenSSL accepts the pair as well.
     make_ssl_context(client_cert=cert)
     p.kv("OpenSSL load test", "ok (certificate and key loaded into an SSLContext)")
-    p.put("certificate", info.as_dict())
+    p.put("certificate", info)
     return 0
+
+
+def cmd_cert_list(args: argparse.Namespace, p: Printer) -> int:
+    certs = winstore.list_certificates()
+    p.heading(f"Certificates in {winstore.STORE_LOCATION}")
+    rows = []
+    entries = []
+    for c in certs:
+        d = _cert_dict(c.as_dict(), p.mode)
+        entries.append(d)
+        expiry = d["not_after"][:10] + (" (expired)" if d["expired"] else "")
+        eku = "any" if d["client_auth_eku"] is None else _yes_no(d["client_auth_eku"])
+        exportable = _yes_no(d["key_exportable"]) if d["private_key"] else "-"
+        rows.append([d["thumbprint"], d["subject"], expiry, _yes_no(d["private_key"]), exportable, eku])
+    if rows:
+        p.table(["Thumbprint", "Subject", "Expires", "Key", "Exportable", "ClientAuth"], rows)
+    else:
+        p.line("  (no certificates)")
+    p.line()
+    p.line("  Use a certificate with: --cert-thumbprint <Thumbprint>. 'Key: no' cannot be used for TLS.")
+    p.put("store", winstore.STORE_LOCATION)
+    p.put("certificates", entries)
+    return 0
+
+
+def cmd_doctor(args: argparse.Namespace, p: Printer) -> int:
+    from .doctor import collect
+
+    report = collect(args.curl_path)
+    titles = {
+        "easprobe": "EASProbe",
+        "dependencies": "Python packages",
+        "curl": "curl (curl transport)",
+        "windows_cert_store": "Windows certificate store (CurrentUser\\MY)",
+        "client_certificates": "Client certificate support",
+    }
+    for key, values in report.sections.items():
+        p.heading(titles.get(key, key))
+        for k, v in values.items():
+            p.kv(k, "not installed" if v is None and key == "dependencies" else v)
+    p.heading("Result")
+    for problem in report.problems:
+        p.line(f"  ! {problem}")
+    p.line("  No problems found." if not report.problems else "")
+    p.put("environment", report.sections)
+    p.put("problems", report.problems)
+    return 0 if not report.problems else 1
 
 
 def cmd_state(args: argparse.Namespace, p: Printer) -> int:
@@ -1334,6 +1472,8 @@ COMMANDS: dict[str, Callable[[argparse.Namespace, Printer], int]] = {
     "inspect": cmd_inspect,
     "codepages": cmd_codepages,
     "cert-info": cmd_cert_info,
+    "cert-list": cmd_cert_list,
+    "doctor": cmd_doctor,
     "state": cmd_state,
 }
 
@@ -1346,7 +1486,16 @@ def _mask_mode(args: argparse.Namespace) -> MaskMode:
     return "analysis"
 
 
+def _safe_console() -> None:
+    """Never fail on characters the console or a redirected file's encoding cannot represent (Windows code pages)."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(errors="backslashreplace")
+
+
 def main(argv: list[str] | None = None) -> int:
+    _safe_console()
     parser = build_parser()
     args = parser.parse_args(argv)
     if not args.command:

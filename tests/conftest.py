@@ -8,14 +8,19 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parent))
 
-from mock_eas import PKI, MockConfig, MockServer, make_pki
+from mock_eas import PKI, FileServer, MockConfig, MockServer, make_pki
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
 @pytest.fixture(scope="session")
-def pki(tmp_path_factory: pytest.TempPathFactory) -> PKI:
-    return make_pki(tmp_path_factory.mktemp("pki"))
+def pki(tmp_path_factory: pytest.TempPathFactory) -> Iterator[PKI]:
+    # The certificates name a CRL served here, so clients that check revocation (Schannel) can do so.
+    crl_server = FileServer()
+    p = make_pki(tmp_path_factory.mktemp("pki"), crl_url=f"{crl_server.base}/ca.crl")
+    crl_server.files["/ca.crl"] = p.crl.read_bytes()
+    yield p
+    crl_server.close()
 
 
 @pytest.fixture

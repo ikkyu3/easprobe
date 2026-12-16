@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
@@ -56,6 +56,9 @@ class PKI:
     client_key_encrypted: Path  # password "keypass"
     client_p12: Path  # password "p12pass"
     other_ca_client_pem: Path  # client cert signed by an untrusted CA
+    ca_key: Path
+    crl: Path  # empty CRL (DER), published at crl_url when one is given
+    crl_url: str | None = None
 
 
 def _name(cn: str) -> x509.Name:
@@ -71,6 +74,7 @@ def _cert(
     ca: bool,
     eku: Any = None,
     san: list[x509.GeneralName] | None = None,
+    crl_url: str | None = None,
 ) -> x509.Certificate:
     now = dt.datetime.now(dt.UTC)
     b = (
@@ -103,10 +107,32 @@ def _cert(
         b = b.add_extension(x509.ExtendedKeyUsage(eku), critical=False)
     if san:
         b = b.add_extension(x509.SubjectAlternativeName(san), critical=False)
+    if crl_url and not ca:
+        point = x509.DistributionPoint([x509.UniformResourceIdentifier(crl_url)], None, None, None)
+        b = b.add_extension(x509.CRLDistributionPoints([point]), critical=False)
     return b.sign(signer, hashes.SHA256())
 
 
-def make_pki(directory: Path) -> PKI:
+def issue_client_cert(pki: PKI, cn: str = "test-device", key_type: str = "ec") -> tuple[x509.Certificate, Any]:
+    """A client certificate (clientAuth) from the test CA, with a new EC P-256 or RSA-2048 key."""
+    ca_key = serialization.load_pem_private_key(pki.ca_key.read_bytes(), None)
+    ca = x509.load_pem_x509_certificate(pki.ca_pem.read_bytes())
+    key: Any = rsa.generate_private_key(65537, 2048) if key_type == "rsa" else ec.generate_private_key(ec.SECP256R1())
+    cert = _cert(
+        cn,
+        ca.subject,
+        key.public_key(),
+        ca_key,
+        ca=False,
+        eku=[ExtendedKeyUsageOID.CLIENT_AUTH],
+        crl_url=pki.crl_url,
+    )
+    return cert, key
+
+
+def make_pki(directory: Path, crl_url: str | None = None) -> PKI:
+    """Test CA, server and client certificates. With *crl_url*, leaf certificates name it as their
+    CRL distribution point, so that clients that check revocation (Schannel does by default) can."""
     directory.mkdir(parents=True, exist_ok=True)
     pem = serialization.Encoding.PEM
     ca_key = ec.generate_private_key(ec.SECP256R1())
@@ -120,10 +146,17 @@ def make_pki(directory: Path) -> PKI:
         ca=False,
         eku=[ExtendedKeyUsageOID.SERVER_AUTH],
         san=[x509.DNSName("localhost"), x509.IPAddress(ipaddress.ip_address("127.0.0.1"))],
+        crl_url=crl_url,
     )
     cli_key = ec.generate_private_key(ec.SECP256R1())
     cli = _cert(
-        "test-device", ca.subject, cli_key.public_key(), ca_key, ca=False, eku=[ExtendedKeyUsageOID.CLIENT_AUTH]
+        "test-device",
+        ca.subject,
+        cli_key.public_key(),
+        ca_key,
+        ca=False,
+        eku=[ExtendedKeyUsageOID.CLIENT_AUTH],
+        crl_url=crl_url,
     )
     other_ca_key = ec.generate_private_key(ec.SECP256R1())
     other_key = ec.generate_private_key(ec.SECP256R1())
@@ -150,7 +183,22 @@ def make_pki(directory: Path) -> PKI:
         client_key_encrypted=directory / "client-enc.key",
         client_p12=directory / "client.p12",
         other_ca_client_pem=directory / "other-client.pem",
+        ca_key=directory / "ca.key",
+        crl=directory / "ca.crl",
+        crl_url=crl_url,
     )
+    now = dt.datetime.now(dt.UTC)
+    crl = (
+        x509.CertificateRevocationListBuilder()
+        .issuer_name(ca.subject)
+        .last_update(now - dt.timedelta(minutes=5))
+        .next_update(now + dt.timedelta(days=2))
+        .add_extension(x509.CRLNumber(1), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+    p.crl.write_bytes(crl.public_bytes(serialization.Encoding.DER))
+    p.ca_key.write_bytes(key_bytes(ca_key))
     p.ca_pem.write_bytes(ca.public_bytes(pem))
     p.server_cert.write_bytes(srv.public_bytes(pem))
     p.server_key.write_bytes(key_bytes(srv_key))
@@ -267,9 +315,16 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _record(self, body: bytes) -> None:
+        peer = getattr(self.connection, "getpeercert", None)
         with self.server.mock.lock:
             self.server.mock.requests.append(
-                {"method": self.command, "path": self.path, "headers": dict(self.headers.items()), "body": body}
+                {
+                    "method": self.command,
+                    "path": self.path,
+                    "headers": dict(self.headers.items()),
+                    "body": body,
+                    "client_cert": peer(binary_form=True) if peer else None,
+                }
             )
 
     # -- handlers -------------------------------------------------------
@@ -765,6 +820,36 @@ class Handler(BaseHTTPRequestHandler):
         mime = root.find("{ComposeMail}Mime")
         self.server.mock.sent_mime.append((mime.text or "").encode() if mime is not None else b"")
         _wbxml_response(self, None)
+
+
+class FileServer:
+    """Plain HTTP server on 127.0.0.1 that serves fixed files, e.g. a CRL."""
+
+    def __init__(self) -> None:
+        files: dict[str, bytes] = {}
+        self.files = files
+
+        class _Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:
+                pass
+
+            def do_GET(self) -> None:
+                data = files.get(urlsplit(self.path).path)
+                self.send_response(200 if data is not None else 404)
+                self.send_header("Content-Type", "application/pkix-crl")
+                self.send_header("Content-Length", str(len(data or b"")))
+                self.end_headers()
+                self.wfile.write(data or b"")
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        self.httpd.daemon_threads = True
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self) -> None:
+        self.httpd.shutdown()
+        self.httpd.server_close()
 
 
 class MockServer:

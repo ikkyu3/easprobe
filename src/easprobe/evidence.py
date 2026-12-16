@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,8 +53,9 @@ def _write(path: Path, data: bytes | str) -> None:
 
 def write_private(path: Path, data: bytes | str) -> None:
     """Write a file readable only by the owner, also when it already existed with other permissions."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    if os.name == "posix":
+    # O_BINARY: without it Windows opens the descriptor in text mode and writes LF as CRLF.
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
+    if sys.platform != "win32":
         os.fchmod(fd, 0o600)
     with os.fdopen(fd, "wb") as fh:
         fh.write(data.encode("utf-8") if isinstance(data, str) else data)

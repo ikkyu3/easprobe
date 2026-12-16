@@ -16,12 +16,14 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from .errors import ConfigError
+from .textfiles import read_text
 
 SUPPORTED_PROTOCOL_VERSIONS = ("14.0", "14.1", "16.0", "16.1")
 AUTH_METHODS = ("basic", "ntlm", "bearer", "none")
 QUERY_FORMATS = ("plain", "base64")
 EVIDENCE_LEVELS = ("minimal", "redacted", "full")
 TLS_VERSIONS = ("default", "1.0", "1.1", "1.2", "1.3")
+TRANSPORTS = ("auto", "requests", "curl")
 
 # Hard safety ceilings that cannot be raised from the command line.
 MAX_REQUESTS_CEILING = 500
@@ -52,6 +54,11 @@ class Settings:
     tls_min_version: str = "default"
     client_cert: str | None = None
     client_key: str | None = None
+    #: SHA-1 thumbprint of a certificate in the Windows store CurrentUser\MY (curl transport).
+    cert_thumbprint: str | None = None
+    transport: str = "auto"
+    curl_path: str | None = None
+    revocation_best_effort: bool = False
     # Paths of files holding secrets; the secrets themselves are never part of the settings.
     password_file: str | None = None
     cert_password_file: str | None = None
@@ -100,6 +107,10 @@ class Settings:
             raise ConfigError(f"Unknown evidence level {self.evidence_level!r}")
         if self.tls_min_version not in TLS_VERSIONS:
             raise ConfigError(f"Unknown TLS version {self.tls_min_version!r}")
+        if self.transport not in TRANSPORTS:
+            raise ConfigError(f"Unknown transport {self.transport!r}; choose from {', '.join(TRANSPORTS)}")
+        if self.cert_thumbprint and self.client_cert:
+            raise ConfigError("Use either a certificate file (--client-cert) or the Windows store (--cert-thumbprint)")
         if not (1 <= self.max_requests <= MAX_REQUESTS_CEILING):
             raise ConfigError(f"max_requests must be between 1 and {MAX_REQUESTS_CEILING}")
         if not (0 <= self.max_retries <= MAX_RETRIES_CEILING):
@@ -116,7 +127,7 @@ class Settings:
             p = urlsplit(self.proxy)
             if p.scheme != "http" or not p.hostname:
                 raise ConfigError("Proxy must be an http:// URL (HTTP CONNECT), e.g. http://127.0.0.1:8080")
-        for path_attr in ("ca_bundle", "client_cert", "client_key"):
+        for path_attr in ("ca_bundle", "client_cert", "client_key", "curl_path"):
             value = getattr(self, path_attr)
             if value and not Path(value).expanduser().is_file():
                 raise ConfigError(f"{path_attr} file not found: {value}")
@@ -133,10 +144,13 @@ def validate_device_id(device_id: str) -> None:
 def load_profile(path: str | os.PathLike[str]) -> dict[str, Any]:
     p = Path(path).expanduser()
     try:
-        with p.open("rb") as fh:
-            data = tomllib.load(fh)
+        data = tomllib.loads(read_text(p))
     except FileNotFoundError as exc:
         raise ConfigError(f"Config file not found: {p}") from exc
+    except OSError as exc:
+        raise ConfigError(f"Cannot read config file {p}: {exc}") from exc
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"Config file {p} is not UTF-8 or UTF-16 text") from exc
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"Config file {p} is not valid TOML: {exc}") from exc
     found = _SECRET_KEYS.intersection(k.lower() for k in data)

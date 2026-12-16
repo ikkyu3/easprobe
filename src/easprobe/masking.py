@@ -302,7 +302,7 @@ def mask_url(url: str | None) -> str | None:
 def mask_identity(info: dict[str, object]) -> dict[str, object]:
     """Certificate details for evidence: identifying fields become tokens, the rest is kept."""
     out = dict(info)
-    for key in ("subject", "serial"):
+    for key in ("subject", "serial", "thumbprint"):
         if out.get(key):
             out[key] = token(str(out[key]), "cert")
     sans = out.get("subject_alt_names")

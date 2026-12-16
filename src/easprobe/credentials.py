@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .errors import CredentialError
+from .textfiles import decode_text, read_text
 
 ENV_PASSWORD = "EASPROBE_PASSWORD"  # noqa: S105 - environment variable name, not a secret
 ENV_CERT_PASSWORD = "EASPROBE_CERT_PASSWORD"  # noqa: S105
@@ -68,19 +69,34 @@ def _read_secret_file(path: str, what: str) -> Secret:
             file=sys.stderr,
         )
     try:
-        first = p.read_text(encoding="utf-8").splitlines()
+        first = read_text(p).splitlines()
     except UnicodeDecodeError as exc:
-        raise CredentialError(f"{what} file {p} is not UTF-8 text") from exc
+        raise CredentialError(f"{what} file {p} is not UTF-8 or UTF-16 text") from exc
     if not first:
         raise CredentialError(f"{what} file {p} is empty")
     return Secret(first[0])
+
+
+def _stdin_line() -> str:
+    """One line of standard input decoded as UTF-8, whatever the console code page is."""
+    buffer = getattr(sys.stdin, "buffer", None)
+    if buffer is None:
+        return sys.stdin.readline()
+    raw = buffer.readline()
+    try:
+        return decode_text(raw)
+    except UnicodeDecodeError as exc:
+        raise CredentialError(
+            "--password-stdin: standard input is not UTF-8",
+            hint="Use the interactive prompt or --password-file (UTF-8 or UTF-16 text).",
+        ) from exc
 
 
 def get_password(sources: SecretSources, *, username: str | None, required: bool = True) -> Secret | None:
     if sources.password_file:
         return _read_secret_file(sources.password_file, "password")
     if sources.password_stdin:
-        line = sys.stdin.readline()
+        line = _stdin_line()
         if not line:
             raise CredentialError("--password-stdin given but standard input is empty")
         return Secret(line.rstrip("\r\n"))
