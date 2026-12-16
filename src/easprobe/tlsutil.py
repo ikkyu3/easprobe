@@ -114,7 +114,12 @@ def classify_ssl_error(text: str) -> tuple[str, str | None, list[str]]:
     if "unexpected eof" in t or "eof occurred" in t:
         return (
             "The connection was closed during the TLS handshake",
-            None,
-            ["A firewall, IPS or load balancer terminated the connection", "The server refused the TLS parameters"],
+            "Run 'easprobe connect' to see whether the server requests a client certificate.",
+            [
+                "A firewall, IPS or load balancer terminated the connection",
+                "The server refused the TLS parameters",
+                "The server requires a client certificate; with TLS 1.3 its refusal can arrive as a closed "
+                "connection instead of an alert",
+            ],
         )
     return ("TLS error", None, [])

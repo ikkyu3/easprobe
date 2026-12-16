@@ -381,3 +381,12 @@ def test_private_files_are_written_in_binary_mode(tmp_path: Path) -> None:
     assert f.read_bytes() == data
     if os.name == "posix":
         assert f.stat().st_mode & 0o077 == 0
+
+
+def test_closed_handshake_mentions_a_missing_client_certificate() -> None:
+    from easprobe.tlsutil import classify_ssl_error
+
+    summary, hint, causes = classify_ssl_error(
+        "[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol"
+    )
+    assert "closed" in summary and hint and any("client certificate" in c for c in causes)

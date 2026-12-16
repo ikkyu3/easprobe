@@ -45,6 +45,8 @@ server**.
   of Windows PowerShell 5.1) were rejected or read with a stray BOM character.
 - `--password-stdin` is read as UTF-8 whatever the console code page.
 - Console output no longer fails on characters that the console or file encoding cannot represent.
+- A TLS handshake that ends with a closed connection now lists a required client certificate among
+  the possible causes: with TLS 1.3 the server's refusal can arrive that way (seen on Windows).
 
 ### Verified
 
