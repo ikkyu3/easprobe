@@ -54,13 +54,18 @@ server**.
   `curl.exe` 8.21.0, revocation checking through a CRL distribution point, and mutual TLS with
   certificates imported into `CurrentUser\MY` with non-exportable EC P-256 and RSA-2048 keys.
 - pip and pipx installation on Windows from PowerShell (CI).
+- The curl transport with the system curl on Ubuntu (8.5.0, including NTLM) and macOS (8.7.1,
+  including NTLM) in CI.
+- Automated tests in the `kalilinux/kali-rolling` container image with Python 3.14.10 and curl
+  8.24.0-rc2 (run during development, not part of CI).
 
 ### Not verified
 
 - Microsoft Exchange (any version).
 - Windows 10 and Windows 11 desktop editions, and use by hand on Windows.
 - Keys on smart cards or in a TPM, keys protected by a PIN or consent prompt.
-- NTLM with the curl transport: the `curl.exe` of the tested Windows image has no NTLM support.
+- NTLM with the curl transport on Windows: the `curl.exe` of the tested Windows image has no NTLM
+  support (neither has the curl of Kali Linux rolling).
 - Burp Suite on Windows.
 
 ## [0.1.0] - 2026-12-09

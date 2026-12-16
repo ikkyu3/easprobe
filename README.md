@@ -252,7 +252,7 @@ not been tested. See [docs/burp.md](https://github.com/ikkyu3/easprobe/blob/main
 | Exchange Server Subscription Edition | expected to match 2019 | **not tested** |
 | Burp Suite | proxy support | manually against the mock server (Community Edition v2026.8): HTTPS interception, PKCS#12 client certificate in Burp, `inspect` of saved items. NTLM through Burp **not tested** |
 | Ubuntu 24.04, Python 3.11–3.14 | yes | automated tests |
-| Kali Linux rolling, Python 3.14 | yes | official container image (automated tests in 0.1.0); manual test with pipx and Python 3.14.7 against the mock server |
+| Kali Linux rolling, Python 3.14 | yes | official container image (automated tests, Python 3.14.10); manual test of 0.1.0 with pipx and Python 3.14.7 against the mock server |
 | Windows, Python 3.11 and 3.13 | yes | automated tests on Windows Server 2025 in GitHub Actions, including pip/pipx installation from PowerShell; Windows 10/11 and use by hand **not tested** |
 | Windows certificate store (`CurrentUser\MY`) | yes, through Schannel `curl.exe` | in CI against the mock server with non-exportable EC and RSA keys; smart cards and TPM keys **not tested** |
 | macOS, Python 3.13 | yes | automated tests in GitHub Actions; not used by hand |

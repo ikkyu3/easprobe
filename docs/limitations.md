@@ -99,7 +99,9 @@ Behaviour specific to Windows:
 - **Revocation:** the requests transport (OpenSSL) does not check revocation of the server
   certificate; the curl transport with Schannel does.
 - **curl transport:** responses are requested without compression, and TLS details per request are
-  not available (see [windows.md](windows.md#differences-of-the-curl-transport)).
+  not available (see [windows.md](windows.md#differences-of-the-curl-transport)). It is tested with
+  the curl of each CI system (Ubuntu 8.5.0, macOS 8.7.1, Windows 8.21.0) and of Kali Linux rolling
+  (8.24.0-rc2). NTLM needs a curl built with NTLM; of these, only the Ubuntu and macOS builds have it.
 - **Exchange Server Subscription Edition:** expected to behave like Exchange 2019, but untested and
   not claimed as supported.
 

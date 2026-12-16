@@ -208,7 +208,7 @@ Burp Suite Community Edition での動作は、モックサーバーに対して
 | Exchange Server Subscription Edition | 2019 と同様の動作を想定 | **未確認** |
 | Burp Suite | プロキシに対応 | モックサーバーに対して手動で確認(Community Edition v2026.8:HTTPS の復号、Burp に登録した PKCS#12 クライアント証明書、保存データの `inspect`)。Burp 経由の NTLM は**未確認** |
 | Ubuntu 24.04、Python 3.11〜3.14 | 対応 | 自動テスト |
-| Kali Linux rolling、Python 3.14 | 対応 | 公式コンテナイメージで自動テスト(0.1.0)。pipx と Python 3.14.7 でモックサーバーに対して手動確認 |
+| Kali Linux rolling、Python 3.14 | 対応 | 公式コンテナイメージで自動テスト(Python 3.14.10)。0.1.0 を pipx と Python 3.14.7 でモックサーバーに対して手動確認 |
 | Windows、Python 3.11 と 3.13 | 対応 | GitHub Actions の Windows Server 2025 で自動テスト(PowerShell からの pip/pipx インストールを含む)。Windows 10/11 と手動での利用は**未確認** |
 | Windows 証明書ストア(`CurrentUser\MY`) | Schannel 版 `curl.exe` 経由で対応 | CI でモックサーバーに対し、エクスポート不可の EC 鍵と RSA 鍵で確認。スマートカードと TPM の鍵は**未確認** |
 | macOS、Python 3.13 | 対応 | GitHub Actions で自動テスト。手動での利用は未確認 |

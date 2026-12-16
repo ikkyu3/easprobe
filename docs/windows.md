@@ -122,9 +122,11 @@ key. The key is never exported, and EASProbe never sees it.
 - All commands, safety limits, JSON output, masking, evidence and error diagnosis work the same with
   both transports, and so do the authentication methods Basic, bearer token and none (certificate
   only).
-- NTLM needs a curl built with NTLM. The `curl.exe` of the Windows image used in CI (curl 8.21.0,
-  Windows Server 2025) has no NTLM, so NTLM cannot be combined with a store certificate there.
-  `easprobe doctor` shows whether your curl has it (`ntlm: True`).
+- NTLM needs a curl built with NTLM, and recent curl releases are often built without it: neither
+  the `curl.exe` of the Windows image used in CI (curl 8.21.0, Windows Server 2025) nor the curl of
+  Kali Linux rolling at the time of testing (8.24.0-rc2) has it. NTLM therefore cannot be combined
+  with a store certificate there. `easprobe doctor` shows whether your curl has it (`ntlm: True`).
+  NTLM through the curl transport was tested with curl 8.5.0 (Ubuntu) and 8.7.1 (macOS).
 
 ### Certificate files or the store?
 
