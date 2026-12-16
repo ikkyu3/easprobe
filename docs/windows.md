@@ -273,7 +273,7 @@ Other ways to use a Windows-held key were considered:
 
 | Approach | Why it was not chosen |
 |---|---|
-| WinHTTP or WinINet through ctypes | Much more native code to maintain (request, TLS, proxy and authentication handling); no protocol advantage over curl |
+| WinHTTP or WinINet through ctypes | Much more native code to maintain (request, TLS, proxy and authentication handling). Its one advantage, NTLM without a curl that supports it, is discussed in [NTLM with a store certificate](#ntlm-with-a-store-certificate) |
 | .NET `HttpClient` through PowerShell | Slow to start, depends on the PowerShell and .NET versions, harder to keep options off the command line |
 | An OpenSSL provider for CNG keys | Not part of Python's OpenSSL builds; would need a native component |
 | `pywin32`/`sspilib` with a custom TLS layer | Implementing TLS on top of SSPI is a large, security-sensitive task |
