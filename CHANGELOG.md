@@ -70,6 +70,10 @@ server**.
   `curl.exe` 8.21.0, revocation checking through a CRL distribution point, and mutual TLS with
   certificates imported into `CurrentUser\MY` with non-exportable EC P-256 and RSA-2048 keys.
 - pip and pipx installation on Windows from PowerShell (CI).
+- The commands of `docs/windows-verification.md`, run in Windows PowerShell 5.1 on Windows Server
+  2025 (CI): installation of the source archive from GitHub into a separate virtual environment,
+  `doctor`, WBXML round trip, and mutual TLS with a non-exportable store certificate against the
+  mock server.
 - The curl transport with the system curl on Ubuntu (8.5.0, including NTLM) and macOS (8.7.1,
   including NTLM) in CI.
 - Automated tests in the `kalilinux/kali-rolling` container image with Python 3.14.10 and curl

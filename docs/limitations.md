@@ -36,7 +36,10 @@ Python 3.11 and 3.13, curl 8.21.0 with Schannel from `System32`) against the loc
   `connect`, `options`, `provision`, `folders` and `sync`; the server received the store
   certificate, and .NET still refused to export the key afterwards;
 - installation of the wheel with pip (virtual environment) and pipx from PowerShell, `doctor`,
-  `cert-list` and WBXML round trips through files.
+  `cert-list` and WBXML round trips through files;
+- the commands of [windows-verification.md](windows-verification.md) in Windows PowerShell 5.1,
+  including `connect` against a TLS 1.2 server that ends the handshake of the probe without a
+  certificate.
 
 Not tested:
 
