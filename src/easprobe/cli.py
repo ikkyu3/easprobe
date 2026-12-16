@@ -32,6 +32,7 @@ from .masking import (
     console_url,
     console_value,
     console_xml,
+    home_relative,
     mask_identity,
     redact_url,
     xml_label,
@@ -50,7 +51,7 @@ from .safety import CONFIRM, classify
 from .session import StateStore
 from .status import HTTP_STATUS_MEANINGS, analyze
 from .textfiles import read_text
-from .tlsprobe import probe
+from .tlsprobe import TLSProbeResult, probe
 from .tlsutil import make_ssl_context
 from .wbxml import annotated, decode, encode, hexdump, parse_xml, to_xml, unsupported_tags
 from .wbxml.codepages import PAGES_BY_NUMBER, page_for_namespace
@@ -409,6 +410,14 @@ def _write_output(path: str, data: bytes | str) -> None:
     write_private(Path(path).expanduser(), data)
 
 
+def _client_cert_source(rt: Runtime) -> str:
+    if rt.store_cert is not None:
+        return "certificate from the Windows store"
+    if rt.client_cert is not None:
+        return "certificate file"
+    return "no client certificate"
+
+
 def cmd_connect(args: argparse.Namespace, p: Printer) -> int:
     rt = build_runtime(args, need_auth=False)
     try:
@@ -416,8 +425,14 @@ def cmd_connect(args: argparse.Namespace, p: Printer) -> int:
         assert s.url is not None
         p.heading(f"Target {s.url}")
         p.kv("Proxy", redact_url(s.proxy) or "none (direct)")
-        p.kv("Transport", rt.transport.name + (f" ({rt.curl.path}, {rt.curl.ssl_backend})" if rt.curl else ""))
-        p.put("transport", {"name": rt.transport.name, "curl": rt.curl.as_dict() if rt.curl else None})
+        curl = rt.curl.as_dict() if rt.curl else None
+        p.kv("Transport", rt.transport.name + (f" ({curl['path']}, {curl['ssl_backend']})" if curl else ""))
+        p.kv("Client certificate", _client_cert_source(rt))
+        p.put("transport", {"name": rt.transport.name, "curl": curl})
+        # The probe runs in Python. A store certificate cannot be loaded there, so the probe goes without it
+        # and a failed handshake does not stop the request that curl sends with the certificate.
+        probe_without_store_cert = rt.store_cert is not None
+        tls = None
         if s.url.startswith("https://"):
             rt.transport.reserve(1)
             tls = probe(
@@ -426,44 +441,28 @@ def cmd_connect(args: argparse.Namespace, p: Printer) -> int:
                 proxy=s.proxy,
                 timeout=s.connect_timeout,
                 client_cert_loaded=rt.client_cert is not None,
+                tolerate_handshake_failure=probe_without_store_cert,
             )
             rt.transport.http_requests += 1  # the probe sends one OPTIONS of its own
-            p.heading("TLS")
-            p.kv("TLS version", tls.tls_version)
-            p.kv("Cipher", tls.cipher)
-            p.kv("Handshake time", f"{tls.handshake_ms} ms" if tls.handshake_ms is not None else None)
-            p.kv("Certificate verified", tls.verified)
-            p.kv("Verification error", tls.verification_error)
-            if tls.server_certificate:
-                c = tls.server_certificate
-                p.kv("Server cert subject", c.subject)
-                p.kv("Server cert issuer", c.issuer)
-                p.kv("Server cert validity", f"{c.not_before} .. {c.not_after}" + ("  [EXPIRED]" if c.expired else ""))
-                p.kv("Server cert SANs", c.subject_alt_names)
-                p.kv("Server cert SHA-256", c.sha256)
-                p.kv("Server key", c.key_type)
-            p.kv(
-                "Client cert requested",
-                tls.client_cert_requested
-                + (f" ({tls.client_cert_request_phase})" if tls.client_cert_request_phase else ""),
-            )
-            p.kv("Renegotiation requested", tls.renegotiation_requested or None)
-            p.kv("Probe HTTP status line", tls.http_status_line)
-            if rt.store_cert is not None:
-                tls.notes.append(
-                    "This TLS probe runs in Python without the client certificate; the certificate from the "
-                    "Windows store is sent by curl with the HTTP request below"
-                )
-            for n in tls.notes:
-                p.line(f"  ! {n}")
+            print_tls_probe(p, tls, rt)
             if s.proxy:
                 p.line(
                     "  ! Through a proxy, TLS details describe the proxy's TLS session if it intercepts (e.g. Burp)."
                 )
             p.put("tls", tls.as_dict())
-        result = rt.client.options(authenticate=False, label="connect-options")
+        cert_label = _client_cert_source(rt)
+        try:
+            result = rt.client.options(authenticate=False, label="connect-options")
+        except EASProbeError as exc:
+            p.heading(f"HTTP (unauthenticated OPTIONS; {rt.transport.name}, {cert_label})")
+            p.line("  The request failed; the error follows.")
+            if tls is not None and tls.handshake_error is not None:
+                p.line("  ! Both connections failed: the probe without and this request with the " + cert_label + ".")
+            p.put("failed_step", "http")
+            exc.message = f"Unauthenticated OPTIONS ({rt.transport.name}, {cert_label}) failed: {exc.message}"
+            raise
         ex = result.exchange
-        p.heading("HTTP (unauthenticated OPTIONS)")
+        p.heading(f"HTTP (unauthenticated OPTIONS; {rt.transport.name}, {cert_label})")
         print_exchange(p, ex, show_headers=args.verbose > 0)
         from .auth import parse_www_authenticate
 
@@ -472,13 +471,68 @@ def cmd_connect(args: argparse.Namespace, p: Printer) -> int:
         p.kv("MS-Server-ActiveSync", ex.header("MS-Server-ActiveSync"))
         p.kv("Server header", ex.header("Server"))
         p.kv("Protocol versions", result.versions or None)
-        p.put("http", exchange_summary(ex, p.mode))
+        if tls is not None and tls.handshake_error is not None:
+            p.line(
+                "  ! The handshake without a client certificate failed, and this request with the "
+                + cert_label
+                + " got an HTTP response."
+            )
+        summary = exchange_summary(ex, p.mode)
+        summary["transport"] = rt.transport.name
+        summary["client_certificate"] = rt.has_client_cert
+        p.put("http", summary)
         p.put("auth_schemes", schemes)
         p.put("protocol_versions", result.versions)
         return 0
     finally:
         rt.save_state()
         rt.close()
+
+
+def print_tls_probe(p: Printer, tls: TLSProbeResult, rt: Runtime) -> None:
+    if tls.with_client_certificate:
+        p.heading("TLS probe (Python, with the client certificate file)")
+    elif rt.store_cert is not None:
+        p.heading("TLS probe (Python, WITHOUT the client certificate)")
+        p.line("  The certificate from the Windows store is sent only by curl, in the HTTP request below.")
+    else:
+        p.heading("TLS probe (Python, no client certificate)")
+    if tls.handshake_error is not None:
+        p.kv("Handshake", "failed")
+        p.kv("Error", tls.handshake_error)
+        for cause in tls.handshake_error_causes:
+            p.line(f"  possible cause (not verified): {cause}")
+    p.kv("TLS version", tls.tls_version)
+    p.kv("Cipher", tls.cipher)
+    p.kv("Handshake time", f"{tls.handshake_ms} ms" if tls.handshake_ms is not None else None)
+    p.kv("Certificate verified", tls.verified)
+    p.kv("Verification error", tls.verification_error)
+    if tls.server_certificate:
+        c = tls.server_certificate
+        p.kv("Server cert subject", c.subject)
+        p.kv("Server cert issuer", c.issuer)
+        p.kv("Server cert validity", f"{c.not_before} .. {c.not_after}" + ("  [EXPIRED]" if c.expired else ""))
+        p.kv("Server cert SANs", c.subject_alt_names)
+        p.kv("Server cert SHA-256", c.sha256)
+        p.kv("Server key", c.key_type)
+    p.kv(
+        "Client cert requested",
+        tls.client_cert_requested + (f" ({tls.client_cert_request_phase})" if tls.client_cert_request_phase else ""),
+    )
+    p.kv("Renegotiation requested", tls.renegotiation_requested or None)
+    p.kv("Probe HTTP status line", tls.http_status_line)
+    for n in tls.notes:
+        p.line(f"  ! {n}")
+    if rt.curl is not None and tls.verified is not None and rt.settings.verify_tls:
+        p.line(
+            "  ! 'Certificate verified' is the probe's result (OpenSSL, revocation not checked). curl verifies the "
+            "server certificate again for the request below, with its own trust store and revocation check."
+        )
+    if tls.handshake_error is not None and rt.store_cert is not None:
+        p.line(
+            "  ! This failure concerns the connection without a client certificate. It does not show whether "
+            "the server accepts the certificate from the Windows store; the request below does."
+        )
 
 
 def cmd_options(args: argparse.Namespace, p: Printer) -> int:
@@ -1360,7 +1414,7 @@ def cmd_cert_info(args: argparse.Namespace, p: Printer) -> int:
     cert = load_cert(s, SecretSources(cert_password_file=args.cert_password_file, interactive=not args.no_prompt))
     assert cert is not None
     info = _cert_dict(cert.info.as_dict(), p.mode)
-    p.heading(f"Client certificate ({cert.source})")
+    p.heading(f"Client certificate ({home_relative(cert.source) if p.mode == 'mask' else cert.source})")
     for k, v in info.items():
         p.kv(k, v)
     p.kv("chain certificates", len(cert.chain))

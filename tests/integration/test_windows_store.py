@@ -151,6 +151,19 @@ def test_mutual_tls_with_the_store_certificate(capsys, store_cert, pki, tmp_path
         assert export_refused(store_cert)  # still not exportable after use
 
 
+def test_connect_after_a_refused_handshake_without_certificate(capsys, store_cert, pki, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    # With TLS 1.2 the server ends the handshake of the probe, which has no certificate; curl's request with the
+    # store certificate must still be made and reported on its own.
+    with MockServer(MockConfig(), pki, require_client_cert=True, tls_max="1.2") as srv:
+        args = base_args(srv, pki, tmp_path, "--cert-thumbprint", store_cert)
+        rc, data = run_json(capsys, ["connect", *args])
+        assert rc == 0
+        assert data["tls"]["handshake_error"] and data["tls"]["with_client_certificate"] is False
+        assert data["tls"]["client_cert_requested"] == "yes"
+        assert data["http"]["http_status"] == 401 and data["http"]["client_certificate"] is True
+        assert len(srv.mock.requests) == 1 and srv.mock.requests[0]["client_cert"]
+
+
 def test_store_certificate_with_ntlm(capsys, store_cert, pki, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
     pytest.importorskip("spnego")
     if not detect_curl().has("NTLM"):

@@ -11,6 +11,11 @@ certificates only after the HTTP request (TLS renegotiation, as IIS does for
 per-virtual-directory client certificate settings, or TLS 1.3 post-handshake
 auth) are covered by sending one unauthenticated ``OPTIONS`` request over the
 probed connection and continuing to observe handshake messages.
+
+The probe presents a client certificate only if one is loaded into the
+context (certificate files). A certificate from the Windows store is sent by
+curl instead, so for it the probe runs without a certificate and a failed
+handshake is recorded (``tolerate_handshake_failure``) rather than raised.
 """
 
 from __future__ import annotations
@@ -52,6 +57,10 @@ class TLSProbeResult:
     client_cert_request_phase: str | None = None  # "handshake" or "after-http-request"
     renegotiation_requested: bool = False
     client_cert_sent: bool = False
+    #: Whether this probe could present a client certificate if asked.
+    with_client_certificate: bool = False
+    handshake_error: str | None = None
+    handshake_error_causes: list[str] = field(default_factory=list)
     handshake_ms: float | None = None
     http_status_line: str | None = None
     notes: list[str] = field(default_factory=list)
@@ -102,12 +111,15 @@ def probe(
     timeout: float = 10.0,
     send_options: bool = True,
     client_cert_loaded: bool = False,
+    tolerate_handshake_failure: bool = False,
 ) -> TLSProbeResult:
     parts = urlsplit(url)
     host = parts.hostname or ""
     port = parts.port or 443
     path = parts.path or "/"
-    result = TLSProbeResult(host=host, port=port, via_proxy=redact_url(proxy))
+    result = TLSProbeResult(
+        host=host, port=port, via_proxy=redact_url(proxy), with_client_certificate=client_cert_loaded
+    )
     if parts.scheme != "https":
         result.notes.append("Endpoint is not HTTPS; no TLS to probe")
         return result
@@ -126,7 +138,9 @@ def probe(
         except (AttributeError, TypeError):
             callback_ok = False
     try:
-        result = _do_probe(url, ctx, host, port, path, proxy, timeout, send_options, result, phase)
+        result = _do_probe(
+            url, ctx, host, port, path, proxy, timeout, send_options, result, phase, tolerate_handshake_failure
+        )
     finally:
         if callback_ok:
             ctx._msg_callback = None  # type: ignore[attr-defined]
@@ -138,7 +152,7 @@ def probe(
             result.client_cert_requested = "yes"
             result.client_cert_request_phase = reqs[0]
             result.client_cert_sent = client_cert_loaded
-        elif result.tls_version is not None:
+        elif result.tls_version is not None and result.handshake_error is None:
             result.client_cert_requested = "no"
             if not send_options:
                 result.notes.append(
@@ -160,6 +174,7 @@ def _do_probe(
     send_options: bool,
     result: TLSProbeResult,
     phase: dict[str, str],
+    tolerate_handshake_failure: bool = False,
 ) -> TLSProbeResult:
     try:
         raw = (
@@ -207,10 +222,16 @@ def _do_probe(
     except ssl.SSLError as exc:
         raw.close()
         summary, hint, causes = classify_ssl_error(str(exc))
+        if tolerate_handshake_failure:
+            return _handshake_failed(result, f"{summary}: {exc}", causes)
         raise TLSError(f"{summary}: {exc}", hint=hint, causes=causes) from exc
     except OSError as exc:
         raw.close()
-        raise NetworkError(f"TLS handshake failed: {exc}") from exc
+        summary, causes = classify_connection_error(str(exc))
+        message = f"TLS handshake failed: {summary}: {exc}"
+        if tolerate_handshake_failure:
+            return _handshake_failed(result, message, causes)
+        raise NetworkError(message, causes=causes) from exc
 
     with tls:
         result.handshake_ms = round((time.perf_counter() - t0) * 1000.0, 1)
@@ -250,4 +271,10 @@ def _do_probe(
                 result.notes.append(f"Connection error after HTTP request: {exc}")
     if result.verified is False and not result.verification_error:
         result.notes.append("TLS certificate verification is DISABLED (--insecure)")
+    return result
+
+
+def _handshake_failed(result: TLSProbeResult, message: str, causes: list[str]) -> TLSProbeResult:
+    result.handshake_error = message
+    result.handshake_error_causes = causes
     return result

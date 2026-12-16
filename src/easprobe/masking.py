@@ -23,7 +23,9 @@ import hashlib
 import hmac
 import re
 import secrets
+import sys
 import xml.etree.ElementTree as ET
+from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit, urlunsplit
 
@@ -214,10 +216,25 @@ def mask_secret_text(text: str) -> str:
 
 
 def mask_text(text: str) -> str:
-    """Redact credentials (see mask_secret_text), ``User=`` parameters and e-mail addresses."""
+    """Redact credentials (see mask_secret_text), ``User=`` parameters, e-mail addresses, certificate
+    thumbprints and the home directory (which names the account)."""
     text = mask_secret_text(text)
     text = _USER_PARAM_RE.sub(lambda m: m.group(1) + token(m.group(2), "user"), text)
-    return _EMAIL_RE.sub(lambda m: token(m.group(0), "email"), text)
+    text = _EMAIL_RE.sub(lambda m: token(m.group(0), "email"), text)
+    text = _THUMBPRINT_RE.sub(lambda m: token(m.group(0).upper(), "cert"), text)
+    return home_relative(text)
+
+
+_THUMBPRINT_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{40}(?![0-9A-Fa-f])")
+
+
+def home_relative(text: str) -> str:
+    """Write the home directory as ``~``, so that a shared path does not name the account."""
+    home = str(Path.home())
+    if len(home) < 2:
+        return text
+    flags = re.IGNORECASE if sys.platform == "win32" else 0
+    return re.sub(re.escape(home) + r"(?=\W|$)", "~", text, flags=flags)
 
 
 def _keep(ns: str, local: str) -> bool:
@@ -300,9 +317,10 @@ def mask_url(url: str | None) -> str | None:
 
 
 def mask_identity(info: dict[str, object]) -> dict[str, object]:
-    """Certificate details for evidence: identifying fields become tokens, the rest is kept."""
+    """Certificate details for evidence: identifying fields (names, serial number, fingerprints) become
+    tokens; validity, key type, EKU and key storage are kept."""
     out = dict(info)
-    for key in ("subject", "serial", "thumbprint"):
+    for key in ("subject", "issuer", "serial", "thumbprint", "sha256"):
         if out.get(key):
             out[key] = token(str(out[key]), "cert")
     sans = out.get("subject_alt_names")

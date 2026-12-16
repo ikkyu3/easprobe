@@ -13,7 +13,7 @@ from .certificates import ClientCertificate, load_client_certificate
 from .client import EASClient
 from .config import Settings, apply_mapping, load_profile
 from .credentials import Secret, SecretSources, get_cert_password, get_password, get_token
-from .curl import CurlInfo, CurlTLS, CurlTransport, detect_curl
+from .curl import CurlInfo, CurlTLS, CurlTransport, check_auth_support, detect_curl
 from .errors import ConfigError
 from .evidence import FULL_WARNING, EvidenceRecorder
 from .masking import mask_identity, redact_url
@@ -77,6 +77,11 @@ def settings_from_args(args: argparse.Namespace) -> Settings:
 def select_transport(settings: Settings) -> str:
     """The transport for *settings*: ``auto`` takes curl for a Windows store certificate, else requests."""
     kind = settings.transport
+    if settings.revocation_best_effort and not settings.verify_tls:
+        raise ConfigError(
+            "--revocation-best-effort has no effect with --insecure, which turns off all server certificate "
+            "checks including revocation"
+        )
     if kind == "auto":
         kind = "curl" if settings.cert_thumbprint else "requests"
     if kind == "requests":
@@ -177,6 +182,8 @@ def build_runtime(args: argparse.Namespace, *, need_auth: bool = True) -> Runtim
     curl = None
     if kind == "curl":
         curl = detect_curl(settings.curl_path)
+        if need_auth:
+            check_auth_support(curl, settings.auth, ntlm_channel_binding=settings.ntlm_channel_binding)
         if settings.cert_thumbprint:
             check_curl_for_store(curl)
             store_cert = winstore.find_certificate(settings.cert_thumbprint)

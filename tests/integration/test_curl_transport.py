@@ -12,6 +12,7 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -266,6 +267,122 @@ def test_server_requiring_a_client_certificate(capsys, curl, pki, tmp_path) -> N
             run(capsys, ["options", *base_args(srv, pki, tmp_path, "--client-cert", str(pki.client_pem_combined))])[0]
             == 0
         )
+
+
+def _as_if_store_certificate(monkeypatch: pytest.MonkeyPatch, *, probe_min_tls13: bool = False) -> None:
+    """Let 'connect' run as it does with --cert-thumbprint, which needs Windows.
+
+    The runtime is marked as holding a store certificate (curl does not send one here). With
+    *probe_min_tls13* the Python probe insists on TLS 1.3, so its handshake fails against a TLS 1.2
+    server while curl's succeeds: the same split as a server that refuses a connection without a
+    certificate."""
+    import ssl
+
+    from easprobe import cli
+
+    real = cli.build_runtime
+
+    def build(args: Any, *, need_auth: bool = True) -> Any:
+        rt = real(args, need_auth=need_auth)
+        rt.store_cert = SimpleNamespace(thumbprint="AB" * 20)  # type: ignore[assignment]
+        if probe_min_tls13:
+            rt.ssl_context.minimum_version = ssl.TLSVersion.TLSv1_3
+        return rt
+
+    monkeypatch.setattr(cli, "build_runtime", build)
+
+
+def test_connect_goes_on_after_the_probe_without_certificate_fails(capsys, curl, pki, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    _as_if_store_certificate(monkeypatch, probe_min_tls13=True)
+    with MockServer(MockConfig(), pki, tls_max="1.2") as srv:
+        rc, out, err = run(capsys, ["connect", *cargs(srv, pki, tmp_path)])
+        assert rc == 0, err
+        assert "TLS probe (Python, WITHOUT the client certificate)" in out
+        assert "Handshake:" in out and "failed" in out
+        assert "HTTP (unauthenticated OPTIONS; curl, certificate from the Windows store)" in out
+        assert "does not show whether the server accepts the certificate" in out
+        assert len(srv.mock.requests) == 1  # only curl's request: the failed probe sent none
+
+        rc, data = run_json(capsys, ["connect", *cargs(srv, pki, tmp_path)])
+        assert rc == 0
+        tls = data["tls"]
+        assert tls["handshake_error"] and tls["with_client_certificate"] is False
+        assert tls["client_cert_requested"] == "unknown" and tls["tls_version"] is None
+        assert data["http"]["http_status"] == 401 and data["http"]["client_certificate"] is True
+        assert data["http"]["transport"] == "curl"
+
+
+def test_connect_names_the_failing_request(capsys, curl, pki, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    _as_if_store_certificate(monkeypatch)
+    with MockServer(MockConfig(), pki, require_client_cert=True, tls_max="1.2") as srv:
+        rc, data = run_json(capsys, ["connect", *cargs(srv, pki, tmp_path)])
+        assert rc == 3 and data["error"]["category"] == "tls"
+        assert data["tls"]["handshake_error"] and data["tls"]["client_cert_requested"] == "yes"
+        assert data["failed_step"] == "http"
+        assert data["error"]["message"].startswith(
+            "Unauthenticated OPTIONS (curl, certificate from the Windows store) failed:"
+        )
+        rc, out, _ = run(capsys, ["connect", *cargs(srv, pki, tmp_path)])
+        assert rc == 3 and "Both connections failed" in out
+        assert srv.mock.requests == []
+
+
+def test_connect_without_store_cert_stops_at_a_failed_handshake(capsys, curl, pki, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    calls: list[list[str]] = []
+    real_popen = subprocess.Popen
+
+    def spy(cmd: list[str], *a: Any, **kw: Any) -> Any:
+        if "-V" not in cmd:
+            calls.append(cmd)
+        return real_popen(cmd, *a, **kw)
+
+    monkeypatch.setattr(curl_mod.subprocess, "Popen", spy)
+    with MockServer(MockConfig(), pki, require_client_cert=True, tls_max="1.2") as srv:
+        rc, data = run_json(capsys, ["connect", *cargs(srv, pki, tmp_path)])
+        assert rc == 3 and "tls" not in data and "failed_step" not in data
+    # The same handshake again through curl could not succeed, so it is not attempted.
+    assert calls == []
+
+
+def test_connect_with_store_certificate_stops_when_tcp_fails(capsys, curl, pki, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    _as_if_store_certificate(monkeypatch)
+    with MockServer(MockConfig(), pki) as srv:
+        url = srv.url
+    args = cargs(srv, pki, tmp_path, "--timeout", "3")
+    args[args.index("--url") + 1] = url
+    rc, data = run_json(capsys, ["connect", *args])
+    assert rc == 3 and data["error"]["category"] == "network"
+    assert "failed_step" not in data and "Unauthenticated OPTIONS" not in data["error"]["message"]
+
+
+def test_curl_without_ntlm_never_tries_ntlm(capsys, curl, mock_server, pki, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import dataclasses
+
+    from easprobe import credentials, runtime
+
+    no_ntlm = dataclasses.replace(curl, features=[f for f in curl.features if f.upper() != "NTLM"])
+    monkeypatch.setattr(runtime, "detect_curl", lambda path=None: no_ntlm)
+
+    def no_password(*a: Any, **kw: Any) -> Any:
+        raise AssertionError("the password was read")
+
+    monkeypatch.setattr(runtime, "get_password", no_password)
+    monkeypatch.setattr(credentials, "get_password", no_password)
+    calls: list[Any] = []
+    real_popen = subprocess.Popen
+
+    def spy(*a: Any, **kw: Any) -> Any:
+        calls.append(a)
+        return real_popen(*a, **kw)
+
+    monkeypatch.setattr(curl_mod.subprocess, "Popen", spy)
+    for command in (["options"], ["auth"], ["folders"]):
+        rc, _, err = run(capsys, [*command, *cargs(mock_server, pki, tmp_path, "--auth", "ntlm", "--domain", "LAB")])
+        assert rc == 2 and "without NTLM support" in err, command
+    assert calls == [] and mock_server.mock.requests == []
+    # Without authentication (connect) this curl is fine.
+    assert run(capsys, ["connect", *cargs(mock_server, pki, tmp_path, "--auth", "ntlm")])[0] == 0
+    assert calls
 
 
 def test_doctor_reports_curl(capsys, curl) -> None:  # type: ignore[no-untyped-def]

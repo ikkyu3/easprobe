@@ -319,8 +319,8 @@ def classify_connection_error(text: str) -> tuple[str, list[str]]:
     if "connection refused" in t:
         return "TCP connection refused", ["Nothing listens on that port", "A firewall actively rejects the traffic"]
     if "connection reset" in t or "connection aborted" in t or "remotedisconnected" in t:
-        return "Connection reset or closed by the peer", [
-            "An IPS, firewall or load balancer reset the connection",
+        return "Connection reset or closed (the device that sent it is not known)", [
+            "An IPS, firewall, proxy or load balancer reset the connection",
             "The server closed the connection during TLS or HTTP processing",
             "The server requires a TLS client certificate; with TLS 1.3 the refusal can arrive after the "
             "handshake and appear as a reset (see 'easprobe connect')",

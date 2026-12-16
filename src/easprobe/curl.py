@@ -40,6 +40,7 @@ from .errors import (
     SafetyError,
     TLSError,
 )
+from .masking import home_relative
 from .tlsutil import classify_ssl_error
 from .transport import HttpExchange, Transport, TransportOptions, classify_connection_error
 
@@ -97,7 +98,7 @@ class CurlInfo:
 
     def as_dict(self) -> dict[str, Any]:
         return {
-            "path": self.path,
+            "path": home_relative(self.path),
             "version": self.version,
             "ssl_backend": self.ssl_backend,
             "schannel": self.schannel,
@@ -196,6 +197,20 @@ class CurlTLS:
     revoke_best_effort: bool = False
 
 
+def check_auth_support(curl: CurlInfo, method: str, *, ntlm_channel_binding: bool = True) -> None:
+    """Refuse an authentication method this curl cannot carry out, before any secret is read or sent."""
+    if method != "ntlm":
+        return
+    if not curl.has("NTLM"):
+        raise ConfigError(
+            f"curl {curl.version} at {curl.path} was built without NTLM support",
+            hint="NTLM needs a curl with NTLM ('easprobe doctor' shows it), or the requests transport "
+            "with a certificate file. Basic, bearer and certificate-only (--auth none) work with this curl.",
+        )
+    if not ntlm_channel_binding:
+        raise ConfigError("--no-ntlm-cbt is not available with the curl transport; curl decides about channel binding")
+
+
 class CurlTransport(Transport):
     name = "curl"
 
@@ -213,16 +228,7 @@ class CurlTransport(Transport):
         self.tls = tls or CurlTLS()
         if self.auth is not None:
             self.auth.check()
-            if self.auth.method == "ntlm" and not curl.has("NTLM"):
-                raise ConfigError(
-                    f"curl {curl.version} at {curl.path} was built without NTLM support",
-                    hint="NTLM needs a curl with NTLM ('easprobe doctor' shows it), or the requests transport "
-                    "with a certificate file. Basic, bearer and certificate-only (--auth none) work with this curl.",
-                )
-            if self.auth.method == "ntlm" and not self.auth.ntlm_channel_binding:
-                raise ConfigError(
-                    "--no-ntlm-cbt is not available with the curl transport; curl decides about channel binding"
-                )
+            check_auth_support(curl, self.auth.method, ntlm_channel_binding=self.auth.ntlm_channel_binding)
         if self.tls.revoke_best_effort and not curl.schannel:
             raise ConfigError("--revocation-best-effort only applies to Schannel builds of curl")
         if options.proxy and not curl.has("HTTPS-proxy") and options.proxy.startswith("https:"):
@@ -544,17 +550,25 @@ _SCHANNEL_ERRORS: list[tuple[tuple[str, ...], type[EASProbeError], str, str | No
         "The server ended the TLS handshake with an alert",
         "Run 'easprobe connect' to see whether the server requests a client certificate.",
         [
-            "The server rejected the client certificate (untrusted issuer, revoked, or wrong EKU)",
+            "The server did not accept the client certificate (for example an untrusted issuer, revocation "
+            "or a missing clientAuth EKU); the alert does not say which",
             "The server requires a client certificate and none was sent",
             "No common TLS version or cipher suite",
         ],
     ),
     (
-        ("SEC_I_INCOMPLETE_CREDENTIALS", "SEC_E_CERT_UNKNOWN"),
+        ("SEC_I_INCOMPLETE_CREDENTIALS",),
         TLSError,
-        "The server requested a client certificate that was not accepted",
+        "The server requested a client certificate and none was sent",
+        "Give one with --cert-thumbprint; 'easprobe cert-list' shows the certificates with a private key.",
+        ["No client certificate was given"],
+    ),
+    (
+        ("SEC_E_CERT_UNKNOWN",),
+        TLSError,
+        "The TLS peer reported a certificate as unknown (the reason is not given)",
         "Check the certificate with 'easprobe cert-info --cert-thumbprint ...'.",
-        ["No client certificate was given", "The certificate's issuer is not in the list the server accepts"],
+        ["The issuer of the client certificate is not trusted by the server", "The certificate has expired"],
     ),
     (
         ("SEC_E_ALGORITHM_MISMATCH", "SEC_E_UNSUPPORTED_FUNCTION"),

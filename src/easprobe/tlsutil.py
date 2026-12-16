@@ -76,13 +76,13 @@ def classify_ssl_error(text: str) -> tuple[str, str | None, list[str]]:
         return ("Server certificate verification failed", "Use --ca-bundle for private CAs.", [])
     if "certificate required" in t:
         return (
-            "The server requires a TLS client certificate",
-            "Provide one with --client-cert (PEM/PKCS#12) [--client-key].",
+            "The TLS peer sent a certificate_required alert: it expects a client certificate",
+            "Provide one with --client-cert (PEM/PKCS#12) or, on Windows, --cert-thumbprint.",
             ["Client certificate authentication is set to 'Require' on IIS or on a TLS-terminating device"],
         )
     if "bad certificate" in t or "unknown ca" in t or "certificate unknown" in t or "unsupported certificate" in t:
         return (
-            "The server rejected the TLS client certificate",
+            "The TLS peer answered with a certificate alert (the alert does not give the reason)",
             "Run 'easprobe cert-info' and compare the issuer with the CAs the server trusts.",
             [
                 "The client certificate's issuing CA is not trusted by the server",

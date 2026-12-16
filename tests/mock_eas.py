@@ -852,9 +852,32 @@ class FileServer:
         self.httpd.server_close()
 
 
+def write_store_pfx(pki: PKI) -> Path:
+    """The client certificate without the CA, encrypted with SHA-1/3DES, which every Windows version imports."""
+    key = serialization.load_pem_private_key(pki.client_pem_combined.read_bytes(), password=None)
+    cert = x509.load_der_x509_certificate(pki.client_crt.read_bytes())
+    encryption = (
+        serialization.PrivateFormat.PKCS12.encryption_builder()
+        .kdf_rounds(2048)
+        .key_cert_algorithm(pkcs12.PBES.PBESv1SHA1And3KeyTripleDESCBC)
+        .hmac_hash(hashes.SHA1())  # noqa: S303 - test PFX format, not a security decision
+        .build(b"p12pass")
+    )
+    out = pki.client_p12.with_name("client-store.pfx")
+    out.write_bytes(pkcs12.serialize_key_and_certificates(b"EASProbe mock client", key, cert, None, encryption))  # type: ignore[arg-type]
+    return out
+
+
 class MockServer:
     def __init__(
-        self, cfg: MockConfig, pki: PKI | None, *, require_client_cert: bool = False, tls: bool = True, port: int = 0
+        self,
+        cfg: MockConfig,
+        pki: PKI | None,
+        *,
+        require_client_cert: bool = False,
+        tls: bool = True,
+        port: int = 0,
+        tls_max: str | None = None,
     ) -> None:
         self.mock = MockState(cfg)
         self.httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
@@ -864,6 +887,9 @@ class MockServer:
             assert pki is not None
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             ctx.load_cert_chain(pki.server_cert, pki.server_key)
+            if tls_max == "1.2":
+                # With TLS 1.2 a missing client certificate fails the handshake itself.
+                ctx.maximum_version = ssl.TLSVersion.TLSv1_2
             if require_client_cert:
                 ctx.verify_mode = ssl.CERT_REQUIRED
                 ctx.load_verify_locations(pki.ca_pem)
@@ -892,21 +918,46 @@ def main() -> None:
     ap.add_argument("--pki-dir", default="mock-pki", help="where to write the generated test CA and certificates")
     ap.add_argument("--require-client-cert", action="store_true", help="require a TLS client certificate")
     ap.add_argument("--no-provisioning", action="store_true", help="do not require Provision before other commands")
+    ap.add_argument(
+        "--tls12-port",
+        type=int,
+        help="also listen on this port with TLS 1.2 at most (a missing client certificate then fails the handshake)",
+    )
+    ap.add_argument(
+        "--store-pfx", action="store_true", help="also write the client certificate as a PFX for Import-PfxCertificate"
+    )
     args = ap.parse_args()
-    pki = make_pki(Path(args.pki_dir))
+    # The certificates name a CRL served on 127.0.0.1, so that Schannel's revocation check can succeed.
+    crl_server = FileServer()
+    pki = make_pki(Path(args.pki_dir), crl_url=f"{crl_server.base}/ca.crl")
+    crl_server.files["/ca.crl"] = pki.crl.read_bytes()
     cfg = MockConfig(require_provisioning=not args.no_provisioning)
-    with MockServer(cfg, pki, require_client_cert=args.require_client_cert, port=args.port) as srv:
-        print(f"URL:                {srv.url}")
+    servers = [MockServer(cfg, pki, require_client_cert=args.require_client_cert, port=args.port)]
+    if args.tls12_port:
+        servers.append(
+            MockServer(cfg, pki, require_client_cert=args.require_client_cert, port=args.tls12_port, tls_max="1.2")
+        )
+    for srv in servers:
+        srv.__enter__()
+    try:
+        print(f"URL:                {servers[0].url}")
+        if len(servers) > 1:
+            print(f"URL (TLS 1.2 max):  {servers[1].url}")
         print(f"User / password:    {cfg.username} / {cfg.password}")
         print(f"Test CA:            {pki.ca_pem}")
         print(f"Client certificate: {pki.client_p12} (password p12pass), {pki.client_pem_combined}")
+        if args.store_pfx:
+            print(f"For the Windows store: {write_store_pfx(pki)} (password p12pass)")
         print(f"Client cert needed: {'yes' if args.require_client_cert else 'no'}")
         print("Press Ctrl+C to stop.", flush=True)
-        try:
-            while True:
-                time.sleep(3600)
-        except KeyboardInterrupt:
-            pass
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for srv in servers:
+            srv.__exit__(None, None, None)
+        crl_server.close()
 
 
 if __name__ == "__main__":

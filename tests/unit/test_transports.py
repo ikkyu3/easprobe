@@ -269,6 +269,7 @@ def test_auto_selects_curl_only_for_store_certificates(monkeypatch: pytest.Monke
         (Settings(transport="requests", cert_thumbprint=THUMB), "curl transport"),
         (Settings(transport="curl", client_cert="c.pem"), "requests transport"),
         (Settings(revocation_best_effort=True), "Schannel"),
+        (Settings(cert_thumbprint=THUMB, revocation_best_effort=True, verify_tls=False), "no effect with --insecure"),
     ],
 )
 def test_unsupported_combinations_are_config_errors(
@@ -390,3 +391,40 @@ def test_closed_handshake_mentions_a_missing_client_certificate() -> None:
         "[SSL: UNEXPECTED_EOF_WHILE_READING] EOF occurred in violation of protocol"
     )
     assert "closed" in summary and hint and any("client certificate" in c for c in causes)
+
+
+# --- masking of shared output -----------------------------------------------------------------
+
+
+def test_mask_mode_hides_thumbprints_and_the_home_directory() -> None:
+    from easprobe.masking import console_text, home_relative, mask_identity
+
+    home = str(Path.home())
+    text = f"No certificate with thumbprint {THUMB.lower()} in CurrentUser\\MY; read {home}{os.sep}pw.txt"
+    masked = console_text(text, "mask")
+    assert THUMB.lower() not in masked and home not in masked and "pw.txt" in masked
+    # The same token as cert-list --mask uses for the thumbprint.
+    assert str(mask_identity({"thumbprint": THUMB})["thumbprint"]) in masked
+    assert console_text(text, "analysis") == text
+    assert home_relative(home + "x") == home + "x"
+    assert console_text("SHA-256 " + "ab" * 32, "mask") == "SHA-256 " + "ab" * 32
+
+
+def test_mask_identity_covers_names_and_fingerprints() -> None:
+    from easprobe.masking import mask_identity
+
+    info: dict[str, object] = {
+        "subject": "CN=device-01,O=Example Org",
+        "issuer": "CN=Example Issuing CA",
+        "serial": "1A2B",
+        "thumbprint": THUMB,
+        "sha256": "AB:" * 31 + "AB",
+        "subject_alt_names": ["device-01.example.test"],
+        "not_after": "2030-01-01T00:00:00+00:00",
+        "key_provider": "Microsoft Software Key Storage Provider",
+    }
+    masked = mask_identity(info)
+    for key in ("subject", "issuer", "serial", "thumbprint", "sha256"):
+        assert str(masked[key]).startswith("[REDACTED:cert:"), key
+    assert masked["subject_alt_names"] != info["subject_alt_names"]
+    assert masked["not_after"] == info["not_after"] and masked["key_provider"] == info["key_provider"]
