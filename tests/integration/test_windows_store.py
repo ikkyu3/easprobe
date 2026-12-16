@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives.serialization import pkcs12
 
 from conftest import base_args
 from easprobe.cli import main
+from easprobe.curl import detect_curl
 from mock_eas import PKI, MockConfig, MockServer, issue_client_cert, make_pki
 
 pytestmark = pytest.mark.skipif(
@@ -34,9 +35,11 @@ pytestmark = pytest.mark.skipif(
 
 def powershell(script: str, env: dict[str, str]) -> str:
     # Values reach PowerShell through environment variables, never through the command line.
+    # PSModulePath from PowerShell 7 (as set on CI runners) stops Windows PowerShell 5.1 from loading its modules.
+    base = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
     proc = subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-        env={**os.environ, **env},
+        env={**base, **env},
         capture_output=True,
         text=True,
         timeout=120,
@@ -150,6 +153,8 @@ def test_mutual_tls_with_the_store_certificate(capsys, store_cert, pki, tmp_path
 
 def test_store_certificate_with_ntlm(capsys, store_cert, pki, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
     pytest.importorskip("spnego")
+    if not detect_curl().has("NTLM"):
+        pytest.skip("this curl was built without NTLM")
     users = tmp_path / "ntlm-users"
     users.write_text("LAB:testuser:Passw0rd!\n")
     monkeypatch.setenv("NTLM_USER_FILE", str(users))

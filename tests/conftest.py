@@ -13,6 +13,17 @@ from mock_eas import PKI, FileServer, MockConfig, MockServer, make_pki
 FIXTURES = Path(__file__).parent / "fixtures"
 
 
+def pytest_report_header(config: pytest.Config) -> list[str]:
+    from easprobe.curl import detect_curl
+    from easprobe.errors import ConfigError
+
+    try:
+        info = detect_curl()
+    except ConfigError as exc:
+        return [f"curl transport tests: skipped ({exc.message})"]
+    return [f"curl: {info.path} {info.version}, TLS {info.ssl_backend}, features: {' '.join(info.features)}"]
+
+
 @pytest.fixture(scope="session")
 def pki(tmp_path_factory: pytest.TempPathFactory) -> Iterator[PKI]:
     # The certificates name a CRL served here, so clients that check revocation (Schannel) can do so.
