@@ -20,8 +20,8 @@ What runs:
 | `tests/unit/test_diagnose.py` | HTTP 200 with HTML or empty bodies, IIS 403.7, challenge-less 401, gateway markers, EAS Status categories, sync-key errors, network error classification. |
 | `tests/unit/test_security.py` | Masking, proxy-URL redaction, safety rules, state file permissions and separation, secret sources, profile secret rejection, settings validation, certificate loading (PEM, DER+encrypted key, PKCS#12 incl. 3DES, wrong passwords, key mismatch), evidence levels, capture parsing, decompression-bomb limit. |
 | `tests/unit/test_transports.py` | Transport selection and unsupported combinations, curl version parsing, curl config quoting and refusal of line breaks, response splitting, curl/Schannel error classification, thumbprint normalisation, password/profile files in UTF-8 with BOM and UTF-16, UTF-8 `--password-stdin`, binary output files. |
-| `tests/integration/test_curl_transport.py` | The curl transport (`--transport curl`) against the mock server with the curl found on the system (on Windows `System32\curl.exe` with Schannel): full read flow, wrong password, credentials with quotes, backslashes and shell characters (no option injection, nothing on the command line), NTLM and the request limit (if curl has NTLM), bearer token, binary request and response bodies, response size limit, evidence, untrusted certificate, refused connection, read timeout, redirects, proxies, `doctor`. |
-| `tests/integration/test_windows_store.py` | Windows only, with `EASPROBE_TEST_CERT_STORE=1` (set in CI): imports throw-away certificates with non-exportable EC and RSA keys into `CurrentUser\MY`, checks with .NET that the keys cannot be exported, then runs `cert-list`, `cert-info` and mutual TLS through Schannel; checks revocation handling and unsupported combinations, and removes the certificates. |
+| `tests/integration/test_curl_transport.py` | The curl transport (`--transport curl`) against the mock server with the curl found on the system (on Windows `System32\curl.exe` with Schannel): full read flow, wrong password, credentials with quotes, backslashes and shell characters (no option injection, nothing on the command line), NTLM and the request limit (if curl has NTLM), a curl without NTLM refusing NTLM before any password is read or request sent, bearer token, binary request and response bodies, response size limit, evidence, untrusted certificate, refused connection, read timeout, redirects, proxies, `doctor`; `connect` as with a store certificate (on any system, the runtime marked accordingly): the probe and the request are reported separately, a failed probe handshake does not stop the request, a failed TCP connection stops both, and no extra request is made. |
+| `tests/integration/test_windows_store.py` | Windows only, with `EASPROBE_TEST_CERT_STORE=1` (set in CI): imports throw-away certificates with non-exportable EC and RSA keys into `CurrentUser\MY`, checks with .NET that the keys cannot be exported, then runs `cert-list`, `cert-info` and mutual TLS through Schannel (also against a TLS 1.2 server that ends the probe's handshake without a certificate); checks revocation handling and unsupported combinations, and removes the certificates. |
 | `tests/integration/test_cli_mock.py` | The CLI against a local TLS mock EAS server with throw-away PKI: TLS probe, Basic/NTLM, NTLM + client certificate, client certificate through a CONNECT proxy, provisioning variants (compliant, non-compliant, no policy, server accepting Status 3), full read flow, base64 queries, cookies, gateway responses, Autodiscover, capture extraction and re-encoding, OPTIONS answered with HTTP 200 but no ActiveSync headers, console masking modes (default analysis mode, `--mask`, `--unmask`) for text, JSON and error output, masking of evidence, SendMail confirmation, blocked destructive requests, limits, timeouts, redirects, no secrets in output. |
 
 The mock server is not Exchange. It answers like the specification describes, as understood by this
@@ -60,7 +60,13 @@ python tests/mock_eas.py --port 8443 --pki-dir mock-pki
 
 Add `--require-client-cert` to require a TLS client certificate. The script prints the URL, the test
 account (`testuser` / `Passw0rd!`) and the certificate files: `mock-pki/ca.pem`,
-`mock-pki/client.p12` (password `p12pass`) and `mock-pki/client-combined.pem`.
+`mock-pki/client.p12` (password `p12pass`) and `mock-pki/client-combined.pem`. The certificates name
+a CRL that the script serves on `127.0.0.1`, so Schannel's revocation check succeeds.
+
+Two options help on Windows: `--store-pfx` also writes `mock-pki/client-store.pfx` for
+`Import-PfxCertificate`, and `--tls12-port PORT` adds a listener that offers TLS 1.2 at most, where a
+server that requires a certificate ends the handshake of a client without one. See
+[windows-verification.md](windows-verification.md) for the whole procedure.
 
 In a second terminal, run the direct check first:
 

@@ -132,7 +132,7 @@ easprobe connect --config lab.toml --client-cert device.p12
 
 **If it fails:**
 
-- `The server requires a TLS client certificate` / `rejected the TLS client certificate` (exit 3);
+- `certificate_required alert` or `certificate alert` (exit 3);
 - HTTP 403 with `IIS status 403.7` (required) or `403.16` (untrusted) in the diagnosis.
 
 Compare the certificate's issuer with the CAs trusted by the server.

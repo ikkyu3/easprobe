@@ -1,7 +1,9 @@
 # Windows
 
-EASProbe runs natively on Windows 10 and 11 with Python 3.11 or later; WSL, Kali Linux or a
-virtual machine are not needed. All commands work from PowerShell and `cmd.exe`. In addition to the
+EASProbe is made to run natively on Windows 10 and 11 with Python 3.11 or later; WSL, Kali Linux or
+a virtual machine are not needed. The automated tests run on Windows Server 2025 in GitHub Actions;
+Windows 10 and 11 desktop editions have not been verified yet (see
+[windows-verification.md](windows-verification.md) for a manual check). All commands work from PowerShell and `cmd.exe`. In addition to the
 certificate files used on every platform (PEM, PKCS#12), Windows can use a client certificate from
 the Windows certificate store, including one whose private key cannot be exported.
 
@@ -125,8 +127,11 @@ key. The key is never exported, and EASProbe never sees it.
 - NTLM needs a curl built with NTLM, and recent curl releases are often built without it: neither
   the `curl.exe` of the Windows image used in CI (curl 8.21.0, Windows Server 2025) nor the curl of
   Kali Linux rolling at the time of testing (8.24.0-rc2) has it. NTLM therefore cannot be combined
-  with a store certificate there. `easprobe doctor` shows whether your curl has it (`ntlm: True`).
-  NTLM through the curl transport was tested with curl 8.5.0 (Ubuntu) and 8.7.1 (macOS).
+  with a store certificate there (see [NTLM with a store certificate](#ntlm-with-a-store-certificate)).
+  `easprobe doctor` shows whether your curl has it (`ntlm: True`). NTLM through the curl transport
+  was tested with curl 8.5.0 (Ubuntu) and 8.7.1 (macOS).
+- curl 7.75.0 or later is required. `doctor` reports an older `curl.exe`, as found on Windows
+  versions without current updates.
 
 ### Certificate files or the store?
 
@@ -138,7 +143,7 @@ key. The key is never exported, and EASProbe never sees it.
 | Transport | requests (Python, OpenSSL) | curl with Schannel |
 | Server certificate trust | system store plus `--ca-bundle` | Windows store, or only `--ca-bundle` if given |
 | Revocation of the server certificate | not checked | checked by Schannel (see below) |
-| `connect` TLS details (version, cipher, server certificate) | yes | yes, from a Python probe without the client certificate; the HTTP request then goes through curl |
+| `connect` TLS details (version, cipher, server certificate) | yes | yes, from a Python probe without the client certificate; the HTTP request with the certificate then goes through curl (see [Troubleshooting](#troubleshooting)) |
 | Burp intercepting the connection | certificate configured in Burp | not possible with a non-exportable key (see below) |
 
 ### Server certificate verification and revocation
@@ -151,7 +156,9 @@ instead of adding to it).
 If revocation cannot be checked (a private CA whose CRL is not reachable from the test machine),
 the connection fails with `Revocation of the server certificate could not be checked`. Make the CRL
 reachable if you can. `--revocation-best-effort` accepts certificates whose revocation status cannot
-be determined; revoked certificates are still refused. Revocation checking cannot be switched off.
+be determined; revoked certificates are still refused. There is no option that turns off only the
+revocation check. `--insecure` turns off all checks of the server certificate, revocation included,
+and cannot be combined with `--revocation-best-effort`.
 
 ### Burp Suite
 
@@ -169,7 +176,28 @@ be determined; revoked certificates are still refused. Revocation checking canno
 `connect` checks one layer after the other without credentials: TCP connection, TLS handshake and
 server certificate, whether the server asks for a client certificate, and the unauthenticated HTTP
 response with its authentication schemes. `auth` adds the authenticated request, and `provision` or
-`folders` the ActiveSync layer. Every error names the layer in brackets:
+`folders` the ActiveSync layer.
+
+With `--cert-thumbprint`, `connect` makes two connections and reports them in separate sections:
+
+1. "TLS probe (Python, WITHOUT the client certificate)": TLS version, cipher, server certificate and
+   whether the server asks for a client certificate. Python cannot use a key held by Windows, so this
+   connection has no client certificate. Its "Certificate verified" is OpenSSL's result, without a
+   revocation check.
+2. "HTTP (unauthenticated OPTIONS; curl, certificate from the Windows store)": the request with the
+   certificate. Schannel verifies the server certificate again, with revocation.
+
+If the probe's handshake fails (a server that requires a certificate may end a TLS 1.2 handshake
+without one), the failure is shown and the request with the certificate is still made: only that
+request shows whether the certificate is accepted. If both fail, `connect` says so and the error
+names the request with the certificate. If the TCP connection itself fails, the second request is
+not made, since a certificate cannot change that.
+
+A connection reset can come from the server or from any device on the path (firewall, IPS, load
+balancer, proxy), and a TLS alert does not say why a certificate was refused. EASProbe reports what
+it observed and lists such explanations as possible causes, not as findings.
+
+Every error names the layer in brackets:
 
 | Error category | Exit code | Layer |
 |---|---|---|
@@ -189,7 +217,8 @@ Common messages with the Schannel transport:
 | `No certificate with thumbprint ... in CurrentUser\MY` | Not in the current user's personal store. Certificates in `LocalMachine\MY` are not used. |
 | `The certificate ... has no private key` | The certificate was imported without its key (a `.cer` file), or the key belongs to another account. |
 | `Windows could not use the private key` | The key is on a smart card or TPM that is not available, or needs a PIN or consent prompt. |
-| `The server ended the TLS handshake with an alert` | Often the server rejected the client certificate (untrusted issuer, revoked, missing clientAuth EKU) or required one. `connect` shows whether a certificate was requested. |
+| `The server ended the TLS handshake with an alert` | The server, or a device in front of it, ended the handshake. Possible reasons include a client certificate it does not accept (untrusted issuer, revoked, missing clientAuth EKU), a missing certificate, or no common TLS parameters; the alert does not say which. `connect` shows whether a certificate was requested. |
+| `The server requested a client certificate and none was sent` | Give one with `--cert-thumbprint`. |
 | `Server certificate verification failed (untrusted issuer)` | Trust the issuing CA in Windows or pass it with `--ca-bundle`. |
 | `Revocation of the server certificate could not be checked` | See [Server certificate verification and revocation](#server-certificate-verification-and-revocation). |
 | `curl at ... uses OpenSSL ..., not Schannel` | `--curl` points to a curl that cannot use the store; omit `--curl`. |
@@ -210,6 +239,33 @@ Common messages with the Schannel transport:
   config file, never on the command line; no shell is used, and curl's own configuration file
   (`.curlrc`, `_curlrc`) and proxy environment variables are ignored. The request body is written to
   a temporary directory readable only by your account and deleted after the request.
+
+## NTLM with a store certificate
+
+The combination is not available with the `curl.exe` that ships with current Windows releases, and
+EASProbe refuses it before reading the password or connecting:
+`curl ... was built without NTLM support` (exit code 2). Basic, bearer and certificate-only
+authentication are not affected.
+
+Why EASProbe cannot fill the gap itself: NTLM authenticates a connection. The negotiate, challenge
+and authenticate messages must travel over one TCP/TLS connection, and the third message depends on
+the server's challenge. The curl transport starts one curl process per request, and a curl process
+cannot be given a header computed from a response it is still processing; so only a curl with NTLM
+can carry out the exchange.
+
+If a lab requires NTLM together with a certificate whose key stays in Windows, these are the
+options:
+
+| Option | Effort | Open issues |
+|---|---|---|
+| A curl build with both Schannel and NTLM, selected with `--curl PATH` | none in EASProbe; `doctor --curl PATH` shows `schannel: True` and `ntlm: True` | where the binary comes from and who updates it; tested here only with non-Schannel curl builds (Ubuntu, macOS) |
+| An exportable copy of the certificate as a PFX file with the requests transport | none; NTLM with a certificate file is tested against the mock | only if the key may be exported; does not apply to non-exportable, TPM or smart card keys |
+| A WinHTTP transport (`ctypes`): the store certificate set with `WINHTTP_OPTION_CLIENT_CERT_CONTEXT`, NTLM messages computed with pyspnego (SSPI on Windows) and sent as headers on one WinHTTP connection | large: session, request and error handling, proxy, timeouts, redirects off, raw headers | channel binding needs the server certificate (`WINHTTP_OPTION_SERVER_CERT_CONTEXT`); `--ca-bundle` needs custom chain validation, since WinHTTP trusts only the Windows store; WinHTTP's automatic 401 handling must stay off so that every request counts against `--max-requests`; testing on Windows CI with an NTLM mock |
+| .NET `HttpClient` through PowerShell | medium | password passed on standard input; differences between Windows PowerShell 5.1 (.NET Framework) and PowerShell 7; raw headers and bodies harder to capture byte for byte; start-up time per request |
+
+Of these, the WinHTTP transport is the one that would keep EASProbe's guarantees (nothing on a
+command line, every round trip counted and recorded). It is not implemented; it would be a separate
+`--transport winhttp` for Windows.
 
 ## Design notes
 

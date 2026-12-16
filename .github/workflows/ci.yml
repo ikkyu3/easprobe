@@ -166,3 +166,117 @@ jobs:
           # Round trip through files must be byte-identical (no CRLF translation).
           & $easprobe encode "$env:RUNNER_TEMP\fs.xml" -o "$env:RUNNER_TEMP\fs2.wbxml"
           if ((Get-FileHash "$env:RUNNER_TEMP\fs.wbxml").Hash -ne (Get-FileHash "$env:RUNNER_TEMP\fs2.wbxml").Hash) { exit 1 }
+
+  windows-procedure:
+    name: Manual check procedure (Windows PowerShell 5.1)
+    runs-on: windows-latest
+    needs: [test]
+    defaults:
+      run:
+        shell: powershell
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      # Runs the commands of docs/windows-verification.md (source archive from GitHub, separate
+      # virtual environment, mock server on 127.0.0.1, non-exportable store certificate) and checks
+      # their results. The commit must be pushed: the archive is downloaded like a user would.
+      - name: Follow docs/windows-verification.md
+        env:
+          REF: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = "Continue"
+          function Check($ok, $what) { if (-not $ok) { throw "check failed: $what" } }
+          function Json { $input | Out-String | ConvertFrom-Json }
+
+          $ref = $env:REF
+          $work = Join-Path $env:RUNNER_TEMP "easprobe-check"
+          New-Item -ItemType Directory -Force $work | Out-Null; Set-Location $work
+          curl.exe -fsSL -o src.zip "https://github.com/$env:REPO/archive/$ref.zip"
+          Check ($LASTEXITCODE -eq 0) "download"
+          Expand-Archive src.zip -DestinationPath . -Force; $src = (Get-ChildItem -Directory "easprobe-*").FullName
+          python -m venv .venv
+          & .\.venv\Scripts\python.exe -m pip install --quiet $src
+          Check ($LASTEXITCODE -eq 0) "pip install"
+          $ep = Join-Path $work ".venv\Scripts\easprobe.exe"
+
+          & $ep --version
+          Check ($LASTEXITCODE -eq 0) "version"
+          & $ep doctor
+          Check ($LASTEXITCODE -eq 0) "doctor"
+          $d = & $ep doctor --json | Json
+          Check ($d.environment.curl.schannel -eq $true) "doctor: Schannel curl"
+          Check ($d.environment.windows_cert_store.available -eq $true) "doctor: store"
+          Check (-not ((& $ep doctor --json | Out-String) -match [regex]::Escape($env:USERNAME + "\"))) "doctor: account name"
+          & "$env:SystemRoot\System32\curl.exe" -V
+
+          & $ep encode "$src\examples\foldersync.xml" -o "$work\fs.wbxml"
+          & $ep decode "$work\fs.wbxml" -o "$work\fs.xml"
+          & $ep decode "$work\fs.wbxml" --annotate --status
+          & $ep encode "$work\fs.xml" -o "$work\fs2.wbxml"
+          Check ((Get-FileHash "$work\fs.wbxml").Hash -eq (Get-FileHash "$work\fs2.wbxml").Hash) "WBXML round trip"
+          & $ep inspect "$work\fs.wbxml" | Out-Null
+          Check ($LASTEXITCODE -eq 0) "inspect"
+          & $ep cert-list
+          Check ($LASTEXITCODE -eq 0) "cert-list"
+
+          $mock = Start-Process -FilePath "$work\.venv\Scripts\python.exe" -PassThru -NoNewWindow `
+            -RedirectStandardOutput "$work\mock.log" -RedirectStandardError "$work\mock.err" `
+            -ArgumentList @("$src\tests\mock_eas.py", "--port", "8443", "--tls12-port", "8444", "--pki-dir", "mock-pki", "--require-client-cert", "--store-pfx")
+          for ($i = 0; $i -lt 60 -and -not (Select-String -Quiet -Path "$work\mock.log" -Pattern "Press Ctrl" -ErrorAction SilentlyContinue); $i++) { Start-Sleep 1 }
+          Get-Content "$work\mock.log"
+          $cert = Import-PfxCertificate -FilePath "$work\mock-pki\client-store.pfx" -CertStoreLocation Cert:\CurrentUser\My -Password (ConvertTo-SecureString "p12pass" -AsPlainText -Force)
+          $thumb = $cert.Thumbprint
+          try {
+            $exported = try { [void](Get-Item "Cert:\CurrentUser\My\$thumb").Export("Pfx", "x"); "exportable" } catch { "export refused" }
+            Check ($exported -eq "export refused") "key not exportable"
+
+            Set-Content -NoNewline -Encoding utf8 "$work\mock-pw.txt" "Passw0rd!"
+          @"
+          url = "https://localhost:8443/Microsoft-Server-ActiveSync"
+          username = "testuser"
+          auth = "basic"
+          password_file = '$work\mock-pw.txt'
+          ca_bundle = '$work\mock-pki\ca.pem'
+          state_dir = '$work\state'
+          device_id = "EASPROBECHECK01"
+          "@ | Set-Content -Encoding utf8 "$work\mock.toml"
+            $cfg = "$work\mock.toml"
+
+            $list = & $ep cert-list --json | Json
+            $row = $list.certificates | Where-Object { $_.thumbprint -eq $thumb }
+            Check ($row.private_key -and -not $row.key_exportable -and $row.client_auth_eku) "cert-list row"
+            & $ep cert-info --cert-thumbprint $thumb
+            Check ($LASTEXITCODE -eq 0) "cert-info"
+            Check (-not ((& $ep cert-info --cert-thumbprint $thumb --mask --json | Out-String) -match $thumb)) "cert-info --mask"
+
+            & $ep connect --config $cfg --cert-thumbprint $thumb
+            $c = & $ep connect --config $cfg --cert-thumbprint $thumb --json | Json
+            Check ($LASTEXITCODE -eq 0 -and $c.transport.name -eq "curl" -and $c.tls.client_cert_requested -eq "yes") "connect TLS 1.3"
+            Check ($c.http.http_status -eq 401 -and $c.http.client_certificate) "connect TLS 1.3: request with the certificate"
+            $url12 = "https://localhost:8444/Microsoft-Server-ActiveSync"
+            & $ep connect --config $cfg --cert-thumbprint $thumb --url $url12
+            $c = & $ep connect --config $cfg --cert-thumbprint $thumb --url $url12 --json | Json
+            Check ($LASTEXITCODE -eq 0 -and $c.tls.handshake_error -and $c.http.http_status -eq 401) "connect TLS 1.2"
+
+            foreach ($cmd in @(@("options"), @("provision", "--acknowledge"), @("folders"), @("sync", "--folder", "Inbox"))) {
+              & $ep @cmd --config $cfg --cert-thumbprint $thumb
+              Check ($LASTEXITCODE -eq 0) ($cmd -join " ")
+            }
+            & $ep folders --config $cfg --cert-thumbprint $thumb --evidence-dir "$work\evidence" | Out-Null
+            Check ($LASTEXITCODE -eq 0) "evidence run"
+            Check (-not (Get-ChildItem -Recurse -File "$work\evidence" | Select-String -Pattern $thumb)) "thumbprint masked in evidence"
+
+            & $ep options --config $cfg
+            Check ($LASTEXITCODE -eq 3) "no certificate: exit code 3"
+            if (-not $d.environment.curl.ntlm) {
+              & $ep options --config $cfg --cert-thumbprint $thumb --auth ntlm --domain LAB
+              Check ($LASTEXITCODE -eq 2) "NTLM refused with this curl"
+            }
+          } finally {
+            Remove-Item "Cert:\CurrentUser\My\$thumb" -DeleteKey
+            Stop-Process -Id $mock.Id -ErrorAction SilentlyContinue
+          }
+          Check (-not (Test-Path "Cert:\CurrentUser\My\$thumb")) "certificate removed"
+          exit 0

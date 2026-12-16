@@ -21,7 +21,8 @@ server**.
   request limit, pacing, timeouts, response size limit), masking, evidence and error diagnosis;
   options and credentials reach curl on standard input, never on its command line.
 - `--revocation-best-effort` for Schannel: accept a server certificate whose revocation status
-  cannot be checked. Revocation is checked by default and cannot be switched off.
+  cannot be checked. Revocation is checked by default; only `--insecure`, which turns off every check
+  of the server certificate, disables it, and the two options cannot be combined.
 - `cert-list`: certificates in `CurrentUser\MY` with thumbprint, validity, private key presence,
   key export policy and client-authentication EKU (Windows).
 - `cert-info --cert-thumbprint`.
@@ -29,13 +30,26 @@ server**.
   certificate store access.
 - curl and Schannel errors are reported with the failing layer (network, proxy, TLS, certificate)
   and possible causes.
-- `docs/windows.md`.
+- `docs/windows.md`, and `docs/windows-verification.md` for installing a development build next to a
+  release and checking it by hand on Windows against the mock server.
+- The mock server (`tests/mock_eas.py`) serves its CRL and has `--store-pfx` and `--tls12-port` for
+  manual tests on Windows.
 
 ### Changed
 
 - `connect` and evidence (`run.json`) name the transport used.
-- With `--mask` and in evidence, the thumbprint of a client certificate is masked like its serial
-  number.
+- `connect` with a store certificate reports the Python TLS probe (made without the client
+  certificate) and the request through curl (with it) in separate sections. A failed probe handshake
+  no longer stops `connect`: the request with the certificate is still made, and a failure of that
+  request is named as such. A failed TCP connection stops both.
+- With `--mask` and in evidence, the thumbprint, issuer and SHA-256 fingerprint of a client
+  certificate are masked like its subject and serial number. `--mask` also masks certificate
+  thumbprints and the home directory in error messages; `doctor` and the curl path in `connect` and
+  evidence show the home directory as `~`.
+- A curl without NTLM is refused for `--auth ntlm` before the password is read.
+- Error texts no longer state more than was observed: a connection reset does not name the device
+  that sent it, and a TLS certificate alert is reported as an alert, with the reasons as possible
+  causes.
 
 ### Fixed
 

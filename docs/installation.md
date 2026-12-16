@@ -72,8 +72,11 @@ For development, use `pip install -e ".[dev]"` instead.
 
 ## Windows
 
-EASProbe runs natively on Windows; see [windows.md](windows.md) for installation from PowerShell,
-password files, and client certificates from the Windows certificate store. In short:
+EASProbe runs natively on Windows (tested automatically on Windows Server 2025; Windows 10 and 11
+desktop editions not verified yet). See [windows.md](windows.md) for installation from PowerShell,
+password files, and client certificates from the Windows certificate store, and
+[windows-verification.md](windows-verification.md) to install a development build next to a release
+and check it by hand. In short:
 
 ```powershell
 py -m pip install --user pipx

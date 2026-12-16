@@ -41,8 +41,10 @@ Python 3.11 and 3.13, curl 8.21.0 with Schannel from `System32`) against the loc
 Not tested:
 
 - Windows 10 and Windows 11 desktop editions (only Windows Server 2025 in CI) and use by hand;
+  [windows-verification.md](windows-verification.md) describes a manual check against the mock server;
 - keys on smart cards, in a TPM, or protected by a PIN or consent prompt;
-- NTLM with the curl transport: the tested `curl.exe` has no NTLM (see [windows.md](windows.md#how-it-works));
+- NTLM with the curl transport: the tested `curl.exe` has no NTLM (see
+  [windows.md](windows.md#ntlm-with-a-store-certificate), which also lists the alternatives);
 - certificates in `LocalMachine\MY` (not supported);
 - Burp Suite on Windows.
 
@@ -97,7 +99,8 @@ Behaviour specific to Windows:
   earlier than the number of steps suggests.
 - **Plain HTTP** is refused unless `--allow-http` is given.
 - **Revocation:** the requests transport (OpenSSL) does not check revocation of the server
-  certificate; the curl transport with Schannel does.
+  certificate; the curl transport with Schannel does. `--insecure` turns off every check of the
+  server certificate, revocation included, with either transport.
 - **curl transport:** responses are requested without compression, and TLS details per request are
   not available (see [windows.md](windows.md#differences-of-the-curl-transport)). It is tested with
   the curl of each CI system (Ubuntu 8.5.0, macOS 8.7.1, Windows 8.21.0) and of Kali Linux rolling

@@ -8,6 +8,8 @@ EASProbe is a command-line tool for inspecting and troubleshooting Microsoft Exc
 (EAS) communications. It supports WBXML encoding and decoding, client certificate authentication,
 protocol inspection, and mailbox synchronization testing. It runs on Linux (including Kali Linux),
 macOS and Windows; on Windows it can use client certificates from the Windows certificate store.
+On Windows it has been tested only automatically, on Windows Server 2025; Windows 10 and 11 desktop
+editions have not been verified yet.
 
 It is intended for authorised security assessments and troubleshooting of servers you are allowed
 to test. Commands that send POST requests create an ActiveSync device partnership for the test

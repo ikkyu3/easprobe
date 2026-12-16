@@ -4,7 +4,7 @@
 
 ## 概要
 
-EASProbe は、Microsoft Exchange ActiveSync (EAS) の通信を調査・トラブルシューティングするためのコマンドラインツールです。WBXML のエンコード/デコード、クライアント証明書認証、プロトコルの調査、メールボックス同期のテストに対応しています。Linux(Kali Linux を含む)、macOS、Windows で動作し、Windows では Windows 証明書ストアのクライアント証明書も使えます。
+EASProbe は、Microsoft Exchange ActiveSync (EAS) の通信を調査・トラブルシューティングするためのコマンドラインツールです。WBXML のエンコード/デコード、クライアント証明書認証、プロトコルの調査、メールボックス同期のテストに対応しています。Linux(Kali Linux を含む)、macOS、Windows で動作し、Windows では Windows 証明書ストアのクライアント証明書も使えます。Windows での確認は Windows Server 2025 上の自動テストのみで、Windows 10/11 のデスクトップ版ではまだ動作を確認していません。
 
 診断の許可を得たサーバーに対するセキュリティ診断やトラブルシューティングでの利用を想定しています。POST リクエストを送るコマンドは、テストアカウントに ActiveSync のデバイスパートナーシップを作成します。このパートナーシップは管理者から確認できます。
 
