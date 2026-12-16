@@ -12,8 +12,12 @@ python3 -m venv .venv && . .venv/bin/activate && pip install -e ".[dev]"
 Run all checks before opening a pull request:
 
 ```bash
-ruff check src tests && ruff format --check src tests && mypy && pytest
+ruff check src tests && ruff format --check src tests && mypy && mypy --platform win32 && pytest
 ```
+
+On Windows, activate the environment with `.venv\Scripts\Activate.ps1`. The tests that use the
+Windows certificate store run only with `EASPROBE_TEST_CERT_STORE=1`, because they add and remove
+certificates in `CurrentUser\MY` (see [docs/testing.md](docs/testing.md)).
 
 ## Rules for protocol code
 

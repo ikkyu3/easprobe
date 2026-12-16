@@ -119,8 +119,12 @@ key. The key is never exported, and EASProbe never sees it.
 - Only `System32\curl.exe` is used by default, never a `curl.exe` found through `PATH` or the
   current directory. `--curl PATH` selects another curl; with `--cert-thumbprint` it must be a
   Schannel build (Git for Windows ships an OpenSSL build, which cannot use the store).
-- All commands, authentication methods (Basic, NTLM, bearer token, none), safety limits, JSON output,
-  masking, evidence and error diagnosis work the same with both transports.
+- All commands, safety limits, JSON output, masking, evidence and error diagnosis work the same with
+  both transports, and so do the authentication methods Basic, bearer token and none (certificate
+  only).
+- NTLM needs a curl built with NTLM. The `curl.exe` of the Windows image used in CI (curl 8.21.0,
+  Windows Server 2025) has no NTLM, so NTLM cannot be combined with a store certificate there.
+  `easprobe doctor` shows whether your curl has it (`ntlm: True`).
 
 ### Certificate files or the store?
 
@@ -187,6 +191,7 @@ Common messages with the Schannel transport:
 | `Server certificate verification failed (untrusted issuer)` | Trust the issuing CA in Windows or pass it with `--ca-bundle`. |
 | `Revocation of the server certificate could not be checked` | See [Server certificate verification and revocation](#server-certificate-verification-and-revocation). |
 | `curl at ... uses OpenSSL ..., not Schannel` | `--curl` points to a curl that cannot use the store; omit `--curl`. |
+| `curl ... was built without NTLM support` | See the note on NTLM in [How it works](#how-it-works). |
 
 ## Differences of the curl transport
 
@@ -197,8 +202,8 @@ Common messages with the Schannel transport:
   own probe.
 - The read timeout is the time allowed without new response data; before the first response data,
   the connect timeout is added to it.
-- NTLM is carried out by curl, which on Windows uses the Windows NTLM implementation (SSPI).
-  `--no-ntlm-cbt` is not available; whether channel binding is sent depends on curl and Windows.
+- NTLM, where curl supports it, is carried out by curl. `--no-ntlm-cbt` is not available; whether
+  channel binding is sent depends on curl.
 - Each request starts a curl process. Options and credentials are passed on standard input as a curl
   config file, never on the command line; no shell is used, and curl's own configuration file
   (`.curlrc`, `_curlrc`) and proxy environment variables are ignored. The request body is written to
@@ -216,8 +221,8 @@ Other ways to use a Windows-held key were considered:
 | `pywin32`/`sspilib` with a custom TLS layer | Implementing TLS on top of SSPI is a large, security-sensitive task |
 
 `curl.exe` is part of Windows 10 (1803 and later) and Windows 11, supports Schannel client
-certificates by thumbprint, Basic, NTLM through SSPI and proxies, and needs no extra Python
-dependency.
+certificates by thumbprint, proxies and the authentication headers EASProbe builds itself, and needs
+no extra Python dependency.
 
 ## Verification status
 

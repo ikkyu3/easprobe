@@ -5,6 +5,64 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Ver
 
 ## [Unreleased]
 
+## [0.2.0] - unreleased
+
+Windows support and client certificates from the Windows certificate store. Still an
+**experimental alpha**: tested against the local mock server only, **not against a real Exchange
+server**.
+
+### Added
+
+- Client certificates from the Windows certificate store `CurrentUser\MY`, selected by SHA-1
+  thumbprint with `--cert-thumbprint`. Requests are then sent by the Schannel `curl.exe` that
+  ships with Windows, so private keys marked non-exportable can be used; they are never exported.
+- `--transport auto|requests|curl` and `--curl PATH`. `auto` (default) uses curl only for a store
+  certificate. The curl transport keeps the safety limits (single origin, no redirects followed,
+  request limit, pacing, timeouts, response size limit), masking, evidence and error diagnosis;
+  options and credentials reach curl on standard input, never on its command line.
+- `--revocation-best-effort` for Schannel: accept a server certificate whose revocation status
+  cannot be checked. Revocation is checked by default and cannot be switched off.
+- `cert-list`: certificates in `CurrentUser\MY` with thumbprint, validity, private key presence,
+  key export policy and client-authentication EKU (Windows).
+- `cert-info --cert-thumbprint`.
+- `doctor`: Python and package versions, curl version, TLS backend and features (Schannel, NTLM),
+  certificate store access.
+- curl and Schannel errors are reported with the failing layer (network, proxy, TLS, certificate)
+  and possible causes.
+- `docs/windows.md`.
+
+### Changed
+
+- `connect` and evidence (`run.json`) name the transport used.
+- With `--mask` and in evidence, the thumbprint of a client certificate is masked like its serial
+  number.
+
+### Fixed
+
+- Windows: files written with owner-only permissions (`encode -o`, `request --save-response`,
+  evidence) were opened in text mode, so LF bytes in WBXML were written as CRLF.
+- Windows: password, token, profile and `--body-file` files in UTF-8 with BOM or UTF-16 (the defaults
+  of Windows PowerShell 5.1) were rejected or read with a stray BOM character.
+- `--password-stdin` is read as UTF-8 whatever the console code page.
+- Console output no longer fails on characters that the console or file encoding cannot represent.
+
+### Verified
+
+- Automated tests in GitHub Actions: Ubuntu with Python 3.11–3.14, macOS with Python 3.13, Windows
+  Server 2025 with Python 3.11 and 3.13.
+- On Windows Server 2025 (CI), against the mock server: the curl transport with the Schannel
+  `curl.exe` 8.21.0, revocation checking through a CRL distribution point, and mutual TLS with
+  certificates imported into `CurrentUser\MY` with non-exportable EC P-256 and RSA-2048 keys.
+- pip and pipx installation on Windows from PowerShell (CI).
+
+### Not verified
+
+- Microsoft Exchange (any version).
+- Windows 10 and Windows 11 desktop editions, and use by hand on Windows.
+- Keys on smart cards or in a TPM, keys protected by a PIN or consent prompt.
+- NTLM with the curl transport: the `curl.exe` of the tested Windows image has no NTLM support.
+- Burp Suite on Windows.
+
 ## [0.1.0] - 2026-12-09
 
 First public release. **Experimental alpha:** tested against a local mock server and the examples
@@ -67,5 +125,6 @@ options and output formats may change in later 0.x versions.
 - Exchange Server 2019 / Subscription Edition, IIS-specific client-certificate authentication, TLS
   renegotiation, NTLM with Extended Protection, and NTLM/channel binding through Burp.
 
-[Unreleased]: https://github.com/ikkyu3/easprobe/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/ikkyu3/easprobe/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/ikkyu3/easprobe/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/ikkyu3/easprobe/releases/tag/v0.1.0

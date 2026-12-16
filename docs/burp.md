@@ -37,7 +37,9 @@ openssl x509 -inform der -in burp-ca.der -out burp-ca.pem
 easprobe options --proxy http://127.0.0.1:8080 --ca-bundle burp-ca.pem --url https://mail.lab.example/Microsoft-Server-ActiveSync -u testuser@lab.example --password-file ~/.eas-pw
 ```
 
-`--ca-bundle` adds the CA to the system trust store; it does not replace it. Use `--insecure` only
+`--ca-bundle` adds the CA to the system trust store; it does not replace it. With the curl
+transport (Windows certificate store, `--transport curl`) it replaces the trust store instead, which
+is enough for Burp. Use `--insecure` only
 to diagnose a certificate problem. EASProbe ignores the `HTTP(S)_PROXY` environment variables,
 so traffic goes through Burp only when `--proxy` is given. Only `http://` proxy URLs (HTTP CONNECT)
 are supported.
@@ -48,6 +50,12 @@ When Burp intercepts, the server's certificate request goes to Burp, not to EASP
 client certificate in Burp under *Settings → Network → TLS → Client TLS certificates*, for the
 target host. Burp accepts PKCS#12 and PEM files. EASProbe's `--client-cert` then only matters
 if Burp itself asks for a certificate, which it normally does not.
+
+A certificate from the Windows certificate store (`--cert-thumbprint`) cannot be used through an
+intercepting Burp when its key is non-exportable: Burp would need the key to present the certificate
+to the server. Use a certificate file for interception tests, or let Burp pass the host through
+without interception (*Settings → Network → TLS → TLS pass through*); the store certificate then
+reaches the server through the tunnel, and Burp records nothing. See [windows.md](windows.md#burp-suite).
 
 To confirm that the server really requires the certificate, compare `connect` without a proxy:
 

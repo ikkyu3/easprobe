@@ -1414,7 +1414,8 @@ def cmd_doctor(args: argparse.Namespace, p: Printer) -> int:
     p.heading("Result")
     for problem in report.problems:
         p.line(f"  ! {problem}")
-    p.line("  No problems found." if not report.problems else "")
+    if not report.problems:
+        p.line("  No problems found.")
     p.put("environment", report.sections)
     p.put("problems", report.problems)
     return 0 if not report.problems else 1

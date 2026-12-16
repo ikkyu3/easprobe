@@ -5,6 +5,17 @@ Exchange on-premises can require a TLS client certificate either in IIS (the
 a device in front of it (load balancer, reverse proxy, WAF). EASProbe can present a client
 certificate with any HTTP authentication method, including none (`--auth none`).
 
+## Where the certificate comes from
+
+| Source | Option | Transport | Platforms |
+|---|---|---|---|
+| A file (formats below) | `--client-cert` [`--client-key`] | requests (Python, OpenSSL) | all |
+| The Windows certificate store `CurrentUser\MY`, including non-exportable keys | `--cert-thumbprint` | curl with Schannel | Windows |
+
+The store is described in [windows.md](windows.md#client-certificates-from-the-windows-certificate-store).
+Combining a certificate file with the curl transport, or a store certificate with the requests
+transport, is refused with an error that says which option to use.
+
 ## Supported formats
 
 | Input | Example |
@@ -59,6 +70,6 @@ If that hook is unavailable, the result is `unknown`.
 - With "Accept" (optional) client certificates, presenting no certificate still succeeds. Compare
   runs with and without `--client-cert`.
 - Through an intercepting proxy, see [burp.md](burp.md): the certificate must be configured in the
-  proxy.
+  proxy. A non-exportable key from the Windows store cannot be used there.
 - Certificate-based authentication to Exchange (certificate mapped to the user, no password)
   requires `--auth none`, so that no `Authorization` header is sent ([MS-ASHTTP] 2.2.1.1.2.2).

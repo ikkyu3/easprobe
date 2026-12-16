@@ -7,6 +7,7 @@ import ssl
 import sys
 from dataclasses import dataclass, field
 from importlib import metadata
+from pathlib import Path
 from typing import Any
 
 from . import __version__, winstore
@@ -35,6 +36,14 @@ def _versions() -> dict[str, str | None]:
     return out
 
 
+def _home_relative(path: Path) -> str:
+    """Show paths below the home directory as ~/..., so that a shared report does not name the account."""
+    try:
+        return str(Path("~") / path.relative_to(Path.home()))
+    except ValueError:
+        return str(path)
+
+
 def collect(curl_path: str | None = None) -> Report:
     r = Report()
     r.sections["easprobe"] = {
@@ -42,7 +51,7 @@ def collect(curl_path: str | None = None) -> Report:
         "python": f"{platform.python_implementation()} {platform.python_version()}",
         "platform": platform.platform(),
         "openssl": ssl.OPENSSL_VERSION,
-        "state_dir": str(default_state_dir()),
+        "state_dir": _home_relative(default_state_dir()),
         "stdout_encoding": getattr(sys.stdout, "encoding", None),
     }
     deps = _versions()

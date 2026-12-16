@@ -214,7 +214,11 @@ class CurlTransport(Transport):
         if self.auth is not None:
             self.auth.check()
             if self.auth.method == "ntlm" and not curl.has("NTLM"):
-                raise ConfigError(f"curl at {curl.path} was built without NTLM support")
+                raise ConfigError(
+                    f"curl {curl.version} at {curl.path} was built without NTLM support",
+                    hint="NTLM needs a curl with NTLM ('easprobe doctor' shows it), or the requests transport "
+                    "with a certificate file. Basic, bearer and certificate-only (--auth none) work with this curl.",
+                )
             if self.auth.method == "ntlm" and not self.auth.ntlm_channel_binding:
                 raise ConfigError(
                     "--no-ntlm-cbt is not available with the curl transport; curl decides about channel binding"
@@ -352,49 +356,37 @@ class CurlTransport(Transport):
             )
         except OSError as exc:
             raise ConfigError(f"Cannot run {self.curl.path}: {exc}") from exc
+        try:
+            state = self._collect(proc, config)
+        except BaseException:
+            # Interrupted or failed: never leave curl running (it holds the temporary body file).
+            proc.kill()
+            proc.wait()
+            raise
+        return proc.wait(), bytes(state.out), bytes(state.err), state.truncated
+
+    def _collect(self, proc: subprocess.Popen[bytes], config: bytes) -> _Output:
         assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
-        out = bytearray()
-        err = bytearray()
-        truncated = False
-        last_data = time.monotonic()
-        limit = self.options.max_response_bytes + _HEADER_ALLOWANCE
-
-        def read_stdout(stream: IO[bytes]) -> None:
-            nonlocal truncated, last_data
-            while chunk := stream.read1(65536):  # type: ignore[attr-defined]
-                out.extend(chunk)
-                last_data = time.monotonic()
-                if len(out) > limit:
-                    truncated = True
-                    proc.kill()
-                    return
-
-        def read_stderr(stream: IO[bytes]) -> None:
-            while chunk := stream.read(65536):
-                if len(err) < _STDERR_LIMIT:
-                    err.extend(chunk)
-
-        readers = [
-            threading.Thread(target=read_stdout, args=(proc.stdout,), daemon=True),
-            threading.Thread(target=read_stderr, args=(proc.stderr,), daemon=True),
-        ]
-        for t in readers:
-            t.start()
+        state = _Output(limit=self.options.max_response_bytes + _HEADER_ALLOWANCE)
+        stdout = threading.Thread(target=state.read_stdout, args=(proc.stdout, proc), daemon=True)
+        stderr = threading.Thread(target=state.read_stderr, args=(proc.stderr,), daemon=True)
+        stdout.start()
+        stderr.start()
         try:
             proc.stdin.write(config)
             proc.stdin.close()
         except OSError:
             pass  # curl exited before reading its configuration; its exit code tells why
-        # curl has no read timeout of its own (its --speed-limit averages over the upload as well), so the
-        # read timeout is enforced here: the time allowed without new response data.
+        # curl has no read timeout of its own (--speed-limit averages over the upload as well), so it is
+        # enforced here as the time allowed without new response data.
         first = self.options.connect_timeout + self.options.read_timeout
-        while readers[0].is_alive():
-            readers[0].join(0.05)
-            idle = time.monotonic() - last_data
-            if readers[0].is_alive() and idle > (self.options.read_timeout if out else first):
+        while stdout.is_alive():
+            stdout.join(0.05)
+            allowed = self.options.read_timeout if state.out else first
+            if stdout.is_alive() and time.monotonic() - state.last_data > allowed:
                 proc.kill()
                 proc.wait()
-                if out:
+                if state.out:
                     raise NetworkError(
                         f"The response stalled: no data for {self.options.read_timeout:g}s (read timeout)",
                         causes=["The server or a gateway is slow or hanging"],
@@ -407,9 +399,33 @@ class CurlTransport(Transport):
                         "A firewall drops the traffic (no reset is sent)",
                     ],
                 )
-        readers[1].join(5)
-        code = proc.wait()
-        return code, bytes(out), bytes(err), truncated
+        stderr.join(5)
+        return state
+
+
+@dataclass
+class _Output:
+    """curl's output, filled by reader threads."""
+
+    limit: int
+    out: bytearray = field(default_factory=bytearray)
+    err: bytearray = field(default_factory=bytearray)
+    truncated: bool = False
+    last_data: float = field(default_factory=time.monotonic)
+
+    def read_stdout(self, stream: IO[bytes], proc: subprocess.Popen[bytes]) -> None:
+        while chunk := stream.read1(65536):  # type: ignore[attr-defined]
+            self.out.extend(chunk)
+            self.last_data = time.monotonic()
+            if len(self.out) > self.limit:
+                self.truncated = True
+                proc.kill()
+                return
+
+    def read_stderr(self, stream: IO[bytes]) -> None:
+        while chunk := stream.read(65536):
+            if len(self.err) < _STDERR_LIMIT:
+                self.err.extend(chunk)
 
 
 def _write_private(path: Path, data: bytes) -> None:

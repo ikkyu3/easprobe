@@ -18,7 +18,41 @@
   - NTLM and channel binding through Burp.
 - **Platforms:** Ubuntu 24.04 (automated tests), Kali Linux rolling container image (automated
   tests), Kali Linux with Python 3.14.7 (manual test against the mock server), macOS and Windows
-  (automated tests in GitHub Actions only).
+  (automated tests in GitHub Actions only; see [Windows](#windows)).
+
+## Windows
+
+What was tested, all in GitHub Actions on the `windows-2025` runner image (Windows Server 2025,
+Python 3.11 and 3.13, curl 8.21.0 with Schannel from `System32`) against the local mock server:
+
+- the whole automated test suite, including the offline commands and binary file output;
+- the curl transport with Schannel: every network command used in the tests, Basic and bearer
+  authentication, a CONNECT proxy, timeouts, redirects, the response size limit, error
+  classification, server certificate verification with a CA bundle, and revocation checking through
+  a CRL distribution point (strict by default, `--revocation-best-effort` when the CRL is
+  unreachable);
+- client certificates in `CurrentUser\MY` with **non-exportable** EC P-256 and RSA-2048 keys,
+  imported by the tests with `Import-PfxCertificate`: `cert-list`, `cert-info`, mutual TLS for
+  `connect`, `options`, `provision`, `folders` and `sync`; the server received the store
+  certificate, and .NET still refused to export the key afterwards;
+- installation of the wheel with pip (virtual environment) and pipx from PowerShell, `doctor`,
+  `cert-list` and WBXML round trips through files.
+
+Not tested:
+
+- Windows 10 and Windows 11 desktop editions (only Windows Server 2025 in CI) and use by hand;
+- keys on smart cards, in a TPM, or protected by a PIN or consent prompt;
+- NTLM with the curl transport: the tested `curl.exe` has no NTLM (see [windows.md](windows.md#how-it-works));
+- certificates in `LocalMachine\MY` (not supported);
+- Burp Suite on Windows.
+
+Behaviour specific to Windows:
+
+- Owner-only file permissions (0600/0700) and the warning about readable password files apply only
+  on POSIX systems. Files are created in your profile directories; protect other locations with NTFS
+  permissions.
+- Console output in a code page that lacks a character shows it as a `\x..`/`\u....` escape instead
+  of failing.
 
 ## Not implemented
 
@@ -32,6 +66,8 @@
 | Autodiscover URL discovery (DNS SRV, deriving hosts from the address, following Redirect) | By design: only the URL you give is contacted. Candidate URLs are printed but not contacted |
 | Multipart responses (`MS-ASAcceptMultiPart`) | Not requested and not decoded |
 | HTTPS (TLS) proxies, SOCKS | Only `http://` proxies using CONNECT |
+| NTLM with a store certificate | Needs a curl built with NTLM; the tested `curl.exe` of Windows has none |
+| Certificates in `LocalMachine\MY` or other stores | Only `CurrentUser\MY` |
 | HTTP/2 | Not used |
 | Cookies across runs | Cookies are kept for one run only |
 
@@ -60,8 +96,10 @@
   authentication method is reserved, so the limit is never exceeded; a command can therefore stop
   earlier than the number of steps suggests.
 - **Plain HTTP** is refused unless `--allow-http` is given.
-- **Windows:** owner-only permissions and the warning about readable password files apply only on
-  POSIX systems.
+- **Revocation:** the requests transport (OpenSSL) does not check revocation of the server
+  certificate; the curl transport with Schannel does.
+- **curl transport:** responses are requested without compression, and TLS details per request are
+  not available (see [windows.md](windows.md#differences-of-the-curl-transport)).
 - **Exchange Server Subscription Edition:** expected to behave like Exchange 2019, but untested and
   not claimed as supported.
 

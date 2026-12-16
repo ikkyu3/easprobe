@@ -6,16 +6,17 @@
 
 EASProbe is a command-line tool for inspecting and troubleshooting Microsoft Exchange ActiveSync
 (EAS) communications. It supports WBXML encoding and decoding, client certificate authentication,
-protocol inspection, and mailbox synchronization testing.
+protocol inspection, and mailbox synchronization testing. It runs on Linux (including Kali Linux),
+macOS and Windows; on Windows it can use client certificates from the Windows certificate store.
 
 It is intended for authorised security assessments and troubleshooting of servers you are allowed
 to test. Commands that send POST requests create an ActiveSync device partnership for the test
 account; administrators can see it.
 
-Version 0.1.0 is an **experimental alpha release**. It has been tested against a local mock server
-(automatically, and by hand on Kali Linux, including through Burp Suite) and against examples from
-the Microsoft specifications. **It has not been tested against a real Exchange server.** Command-line
-options and output formats may change in later 0.x versions. See
+Version 0.2.0 is an **experimental alpha release**. It has been tested against a local mock server
+(automatically on Linux, macOS and Windows, and by hand on Kali Linux, including through Burp Suite)
+and against examples from the Microsoft specifications. **It has not been tested against a real
+Exchange server.** Command-line options and output formats may change in later 0.x versions. See
 [Compatibility and Limitations](#compatibility-and-limitations).
 
 ## Features
@@ -29,6 +30,9 @@ options and output formats may change in later 0.x versions. See
 - Authentication with Basic, NTLM (with channel binding), a bearer token you supply, or a client
   certificate alone. Each can be combined with a TLS client certificate in PEM, CRT+KEY or PKCS#12
   format.
+- On Windows, client certificates from the certificate store (`CurrentUser\MY`), selected by
+  thumbprint. Requests then go through the Schannel `curl.exe` that ships with Windows, so keys
+  marked non-exportable work without being exported.
 - Policy retrieval with a per-setting assessment. The acknowledgement only claims compliance when
   every setting is met (Status 1); otherwise it sends Status 3.
 - HTTP status and EAS `Status` reported separately. Failures list what was observed apart from
@@ -64,9 +68,19 @@ pipx install easprobe
 easprobe --version
 ```
 
-On Kali Linux, install pipx first with `sudo apt install pipx`. To install from a source checkout
-instead, run `pipx install .` in the cloned repository. Virtual environments, file locations and
-uninstalling are covered in [docs/installation.md](https://github.com/ikkyu3/easprobe/blob/main/docs/installation.md).
+On Kali Linux, install pipx first with `sudo apt install pipx`. On Windows, use PowerShell:
+
+```powershell
+py -m pip install --user pipx; py -m pipx ensurepath
+```
+
+Then open a new PowerShell window and run `pipx install easprobe`. `easprobe doctor` checks Python,
+the dependencies and, on Windows, the curl and certificate store access that store certificates need.
+
+To install from a source checkout instead, run `pipx install .` in the cloned repository. Virtual
+environments, file locations and uninstalling are covered in
+[docs/installation.md](https://github.com/ikkyu3/easprobe/blob/main/docs/installation.md), Windows in
+[docs/windows.md](https://github.com/ikkyu3/easprobe/blob/main/docs/windows.md).
 
 ## Quick Start
 
@@ -126,6 +140,8 @@ walks through a full assessment.
 | `autodiscover` | Autodiscover against the URL you give | no |
 | `encode`, `decode`, `inspect` | Offline WBXML and capture analysis | no |
 | `codepages`, `cert-info`, `state` | Code page tables, certificate details, stored state | no |
+| `cert-list` | Certificates in the Windows store `CurrentUser\MY` (Windows) | no |
+| `doctor` | Local environment: Python, dependencies, curl, Schannel, certificate store | no |
 
 `easprobe COMMAND --help` lists all options.
 
@@ -173,6 +189,21 @@ Supported formats:
 
 Passwords for the key or PKCS#12 file are prompted for, or read from `--cert-password-file`. The key
 reaches OpenSSL through an owner-only temporary file, encrypted with a one-time passphrase.
+
+On Windows, a certificate in the certificate store is used by thumbprint:
+
+```powershell
+easprobe cert-list
+```
+
+```powershell
+easprobe connect --url $env:EAS_URL --cert-thumbprint 0123456789ABCDEF0123456789ABCDEF01234567
+```
+
+The private key stays in Windows; Schannel signs the TLS handshake, so non-exportable keys work.
+Store certificates can be combined with Basic, bearer or certificate-only authentication; NTLM
+needs a curl built with NTLM, which the tested `curl.exe` of Windows is not. See
+[docs/windows.md](https://github.com/ikkyu3/easprobe/blob/main/docs/windows.md).
 `connect` reports whether the server asked for a certificate, during the handshake or after the
 HTTP request. See [docs/client-certificates.md](https://github.com/ikkyu3/easprobe/blob/main/docs/client-certificates.md).
 
@@ -204,7 +235,8 @@ easprobe folders --url "$EAS_URL" -u testuser@lab.example --password-file ~/.eas
 - TLS verification stays on. Pass Burp's CA with `--ca-bundle`. Environment proxy variables are
   ignored.
 - While Burp intercepts, configure client certificates in Burp. Use `--no-ntlm-cbt` for NTLM,
-  because the channel-binding token no longer matches the server.
+  because the channel-binding token no longer matches the server. A non-exportable key from the
+  Windows store cannot be used through an intercepting Burp.
 - `inspect` decodes Burp "Save items" exports; `--extract` writes each body for editing and
   re-encoding.
 
@@ -219,9 +251,11 @@ not been tested. See [docs/burp.md](https://github.com/ikkyu3/easprobe/blob/main
 | Exchange Server 2019 | design target | **not tested** ([docs/live-exchange-validation.md](https://github.com/ikkyu3/easprobe/blob/main/docs/live-exchange-validation.md)) |
 | Exchange Server Subscription Edition | expected to match 2019 | **not tested** |
 | Burp Suite | proxy support | manually against the mock server (Community Edition v2026.8): HTTPS interception, PKCS#12 client certificate in Burp, `inspect` of saved items. NTLM through Burp **not tested** |
-| Ubuntu 24.04, Python 3.11–3.13 | yes | yes |
-| Kali Linux rolling, Python 3.14 | yes | official container image (automated tests); manual test with pipx and Python 3.14.7 against the mock server |
-| macOS, Windows | yes | automated tests in GitHub Actions (Python 3.13, required to pass); not used by hand |
+| Ubuntu 24.04, Python 3.11–3.14 | yes | automated tests |
+| Kali Linux rolling, Python 3.14 | yes | official container image (automated tests in 0.1.0); manual test with pipx and Python 3.14.7 against the mock server |
+| Windows, Python 3.11 and 3.13 | yes | automated tests on Windows Server 2025 in GitHub Actions, including pip/pipx installation from PowerShell; Windows 10/11 and use by hand **not tested** |
+| Windows certificate store (`CurrentUser\MY`) | yes, through Schannel `curl.exe` | in CI against the mock server with non-exportable EC and RSA keys; smart cards and TPM keys **not tested** |
+| macOS, Python 3.13 | yes | automated tests in GitHub Actions; not used by hand |
 
 Not implemented:
 
@@ -236,6 +270,7 @@ met, because EASProbe does not enforce them. See [docs/limitations.md](https://g
 ## Documentation
 
 - [docs/installation.md](https://github.com/ikkyu3/easprobe/blob/main/docs/installation.md): installation, Kali Linux, file locations
+- [docs/windows.md](https://github.com/ikkyu3/easprobe/blob/main/docs/windows.md): Windows, the certificate store, troubleshooting
 - [docs/quickstart-security-assessment.md](https://github.com/ikkyu3/easprobe/blob/main/docs/quickstart-security-assessment.md): a basic
   assessment
 - [docs/live-exchange-validation.md](https://github.com/ikkyu3/easprobe/blob/main/docs/live-exchange-validation.md): validation against Exchange

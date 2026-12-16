@@ -10,6 +10,9 @@ automatically:
 | cryptography | certificates and PKCS#12 |
 | defusedxml | XML parsing with DTD and entity protection |
 
+The optional curl transport, used for client certificates in the Windows certificate store, runs the
+`curl` executable of the system (`System32\curl.exe` on Windows); it is not a Python dependency.
+
 ## Kali Linux
 
 Tested with the automated tests in the `kalilinux/kali-rolling` container image (Python 3.14), and
@@ -67,12 +70,32 @@ pip install .
 
 For development, use `pip install -e ".[dev]"` instead.
 
+## Windows
+
+EASProbe runs natively on Windows; see [windows.md](windows.md) for installation from PowerShell,
+password files, and client certificates from the Windows certificate store. In short:
+
+```powershell
+py -m pip install --user pipx
+```
+
+```powershell
+py -m pipx ensurepath
+```
+
+```powershell
+pipx install easprobe
+```
+
+```powershell
+easprobe doctor
+```
+
 ## Other systems
 
-Use the same commands on Debian and Ubuntu. On macOS and Windows, `pipx install easprobe` or a virtual
+Use the same commands as on Kali on Debian and Ubuntu. On macOS, `pipx install easprobe` or a virtual
 environment should work; the automated tests pass there in GitHub Actions (Python 3.13), but the tool
-has not been used by hand on either. On Windows the POSIX permission checks
-described below are skipped; protect the state and evidence directories with NTFS permissions.
+has not been used by hand on macOS.
 
 ## File locations
 
@@ -81,6 +104,9 @@ described below are skipped; protect the state and evidence directories with NTF
 | Protocol state (PolicyKey, SyncKeys, folder list, DeviceId) | `$XDG_STATE_HOME/easprobe`, or `~/.local/state/easprobe`; `%LOCALAPPDATA%\easprobe\state` on Windows | directory 0700, files 0600 |
 | Evidence | only written with `--evidence-dir DIR`, as `DIR/run-<UTC timestamp>/` | directory 0700, files 0600 |
 | Files written by `encode -o`, `decode -o`, `request --save-response`, `inspect --extract` | the path you give | files 0600 |
+
+On Windows the permission columns do not apply; protect the state and evidence directories with NTFS
+permissions (the defaults are in your profile).
 
 `--state-dir` overrides the state location, and `--no-state` disables saving. State files never
 contain passwords or cookies. `easprobe state list` shows what is stored, and
@@ -113,7 +139,7 @@ Keep certificate files out of shared directories (`chmod 600`). See
 pipx uninstall easprobe
 ```
 
-The state directory (`~/.local/state/easprobe`) and any evidence directories are not removed
+The state directory (`~/.local/state/easprobe`, on Windows `%LOCALAPPDATA%\easprobe\state`) and any evidence directories are not removed
 automatically. Delete them yourself once the engagement's data retention rules allow it. Also remove
 the test device partnership on the Exchange server (see
 [live-exchange-validation.md](live-exchange-validation.md), step 13).
